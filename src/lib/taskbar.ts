@@ -10,11 +10,7 @@ export interface TaskbarModules {
   pomodoro: boolean;
   /** What jv_T4p3 is playing. */
   music: boolean;
-  battery: boolean;
   quality: boolean;
-  /** Weekday, day and month before the time. */
-  date: boolean;
-  clock: boolean;
 }
 
 export const TASKBAR_MODULES: { key: keyof TaskbarModules; label: string; hint: string }[] = [
@@ -23,23 +19,17 @@ export const TASKBAR_MODULES: { key: keyof TaskbarModules; label: string; hint: 
   { key: "title", label: "Título da janela", hint: "O nome da janela em foco, no meio da barra" },
   { key: "pomodoro", label: "Pomodoro", hint: "Tempo restante quando há uma fase em andamento" },
   { key: "music", label: "Música", hint: "A música que o jv_T4p3 toca; clicar pausa ou retoma" },
-  { key: "battery", label: "Bateria", hint: "Carga e se está na tomada" },
   { key: "quality", label: "Qualidade gráfica", hint: "Perfil atual; clicar alterna" },
-  { key: "date", label: "Data", hint: "Dia da semana, dia e mês antes da hora" },
-  { key: "clock", label: "Hora", hint: "Clicar abre o widget Relógio" },
 ];
 
-/** Minimal by default: what is happening now (open windows, timer, music, battery, the time). */
+/** Minimal by default: open windows, voice, timer, and music. */
 const DEFAULT_MODULES: TaskbarModules = {
   windows: true,
   voice: true,
   title: true,
   pomodoro: true,
   music: true,
-  battery: true,
   quality: false,
-  date: false,
-  clock: true,
 };
 
 function parseModules(raw: unknown): TaskbarModules | null {

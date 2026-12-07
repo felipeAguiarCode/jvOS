@@ -848,3 +848,7 @@ Nenhuma.
 - Modelo de formato: [reminders](../reminders/spec.md) ([ADR-0025](../../arch/adr/0025-features-formato-feature-specification.md)).
 - Comportamento do `claude.exe` 2.1.310 e latências por modelo: sondagens de 2026-10-26 e 2026-10-27 registradas nas memórias do projeto.
 - Código conferido: listado em Metadata › Verification Scope.
+
+
+## Implementation Plan — Codex App Server
+O usuário escolhe o provedor ao iniciar. Use o CLI Codex em processo nativo sem console, com JSON por linha, catálogo dinâmico, autenticação ChatGPT pelo navegador, perfil local dedicado e eventos atuais do assistente. Preserve o histórico visível, guarde um identificador de sessão por provedor e envie apenas a pergunta atual à primeira sessão do outro provedor. A arquitetura está no [ADR-0029](../../arch/adr/0029-codex-app-server.md). Verifique retomada, cancelamento, queda e encerramento.

@@ -145,6 +145,7 @@ Segunda fase do [modo chat](../chat-mode/spec.md). O JARVIS já guarda notas em 
 | RF-007 | "Nova nota" DEVE criar `Sem título.md` (ou `Sem título 2.md`, `3`…, o primeiro nome livre), abri-la e pôr o foco no título, selecionado. | US3 |
 | RF-008 | Mudar o título (Enter ou sair do campo) DEVE renomear o arquivo para `<título>.md`. Caracteres que o Windows não aceita (`\ / : * ? " < > |`) e os de controle são tirados; o título é limitado a 80 caracteres. Título vazio ou igual ao de outra nota não renomeia e mostra o motivo. | US3 |
 | RF-009 | "Apagar nota" DEVE pedir confirmação e mandar o arquivo para a Lixeira. A próxima nota da lista abre no lugar. | US3 |
+| RF-025 | "Excluir nota" DEVE ser a última opção do menu de contexto da nota no explorador. A ação identifica a nota numa confirmação e envia o arquivo para a Lixeira quando confirmada. | US3 |
 | RF-010 | A área DEVE observar a pasta (`workspace_open` + `workspace:changed`): nota nova, alterada ou apagada por fora atualiza a lista. A nota aberta, se não tiver edição pendente, é recarregada; se tiver, vale RF-006. | US4 |
 | RF-011 | O botão "Abrir" do cartão de um arquivo de `Notas\`, numa conversa, DEVE abrir a nota na área de notas, sem sair do modo chat. Arquivos de `Agentes\` continuam indo para o jv_agent, no desktop. | US4 |
 | RF-013 | O cabeçalho da nota DEVE ter o botão "Ditar (segure para falar)", o mesmo do Jarvis Mark ([dictation](../dictation/spec.md)): enquanto é segurado (ponteiro, Espaço ou Enter), o motor de voz grava; ao soltar, o Whisper transcreve e o texto entra na nota. O estado aparece no cabeçalho: "Ditando… solte para inserir" e "Transcrevendo…". Fora do app desktop o botão fica desabilitado, com a dica "Disponível no app desktop". | US5 |
@@ -694,7 +695,7 @@ Pedido do usuário: "as notas podem permitir pastas e subpasta, a esquerda ele d
 | KL-003 | Uma nota apagada por fora com edição pendente no editor: o salvamento ao sair falha com conflito e o texto digitado se perde, sem aviso. | Comportamento atual |
 | KL-004 | A busca só vê o texto já lido; nos primeiros instantes, com muitas notas, só os títulos. Notas não lidas contam como "pode conter". | Comportamento atual |
 | KL-005 | A pasta é observada só enquanto a seção Notas está aberta, e é fechada ao sair. Se o jv_ide estiver com a mesma pasta aberta, perde o observador dela até reabrir. | Risco conhecido |
-| KL-006 | Arquivos que não são `.md` não aparecem (as subpastas aparecem desde 2026-11-19, RF-018). Uma nota se move de pasta arrastando (RF-023); uma pasta não se arrasta para dentro de outra, nem várias notas de uma vez: isso se faz pelo Explorer. Renomear ou mover a nota aberta menos de 0,8 s depois de digitar nela pode perder o que ainda não foi salvo (o salvamento automático escreve no caminho antigo). Uma nota criada por um `[[link]]` nasce na raiz. | Fora de escopo |
+| KL-006 | Arquivos que não são `.md` ficam fora da lista. Cada pasta tem ícone de pasta aberta ou fechada e pode ser arrastada com todo o conteúdo para outra pasta ou para a raiz. O arraste de uma nota aberta ou da pasta que a contém salva primeiro as alterações da nota. Seleção de várias notas e pastas para mover juntas fica no Explorer. Uma nota criada por um `[[link]]` nasce na raiz. | Parcialmente implementado |
 
 ## Open Questions
 

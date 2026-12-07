@@ -4,6 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { HoldPhase } from "../components/QuickDock";
 
 interface WindowControlsOptions {
+  alreadyRevealed?: boolean;
   onToggleVoice: () => void;
   /** Push-to-talk: M is held instead of toggling; Esc while holding cancels. */
   pushToTalk: boolean;
@@ -36,6 +37,7 @@ const TRIM_AFTER_MS = 5000;
  * runs in a regular browser.
  */
 export function useWindowControls({
+  alreadyRevealed = false,
   onToggleVoice,
   pushToTalk,
   onHoldVoice,
@@ -48,7 +50,7 @@ export function useWindowControls({
   const [paused, setPaused] = useState(false);
   // Another app in front: the core keeps moving at a lower frame rate (lib/frameClock).
   const [focused, setFocused] = useState(() => document.hasFocus());
-  const revealed = useRef(false);
+  const revealed = useRef(alreadyRevealed);
   const decorated = useRef(false);
   const holdingVoice = useRef(false);
   const handlers = useRef({ onToggleVoice, pushToTalk, onHoldVoice, onCycleQuality, onOpenSettings, onOpenAdvanced, onOpenSearch, onToggleMode });
@@ -77,6 +79,7 @@ export function useWindowControls({
       handlers.current.onHoldVoice(phase);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-assistant-picker]")) return;
       const key = event.key.toLowerCase();
       const ctrl = event.ctrlKey || event.metaKey;
       // A terminal owns the keyboard (Ctrl+Q, Ctrl+M… mean something to the shell); F11 still works.

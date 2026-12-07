@@ -758,3 +758,7 @@ npx playwright test tests/core.spec.ts --project ui -g "from a fresh start"
 - Versão anterior desta spec, no formato SpecLang: `git show e7151cf:.specs/features/boot/spec.md`. A versão intermediária, no formato do spec-coding.dev ([ADR-0023](../../arch/adr/0023-specs-formato-spec-coding-dev.md)), não chegou a ser commitada.
 - Modelo de formato: [reminders](../reminders/spec.md) ([ADR-0025](../../arch/adr/0025-features-formato-feature-specification.md)).
 - Código conferido: listado em Metadata › Verification Scope.
+
+
+## Implementation Plan — Escolha do assistente
+Após a BIOS da abertura do desktop, antes da saudação, confirme Claude Code ou Codex em um menu de boot em modo texto. Use setas para selecionar e Enter para confirmar. Com a BIOS desligada, abra diretamente no seletor. Reproduzir a animação mantém a seleção atual. Destaque a última escolha confirmada e apresente falhas do Codex com nova tentativa e opção Claude.

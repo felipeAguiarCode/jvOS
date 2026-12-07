@@ -1,8 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { AnimatePresence, MotionConfig } from "motion/react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AssistantDrawer } from "./components/AssistantDrawer";
+import { AssistantPicker } from "./components/AssistantPicker";
 import { BootSequence } from "./components/BootSequence";
 import { CoreButton } from "./components/CoreButton";
 import { Greeting } from "./components/Greeting";
@@ -19,7 +21,7 @@ import { Spotlight } from "./components/Spotlight";
 import { Taskbar } from "./components/Taskbar";
 import { VoiceCaption } from "./components/VoiceCaption";
 import { useAgenda } from "./hooks/useAgenda";
-import { useAssistant } from "./hooks/useAssistant";
+import { useAssistant, type Assistant, type AssistantOptions } from "./hooks/useAssistant";
 import { useAssistantActions } from "./hooks/useAssistantActions";
 import { useChatSpeech } from "./hooks/useChatSpeech";
 import { useAudioAnalyzer, type VoiceStatus } from "./hooks/useAudioAnalyzer";
@@ -48,10 +50,13 @@ import {
 import { useWindowControls } from "./hooks/useWindowControls";
 import { agentProfile, launchAgent, setAgentLauncher, type ToolReply } from "./lib/agents";
 import { assistantFolder, type AssistantFolder } from "./lib/assistant";
+import { needsAssistantChoice, type AssistantChoice } from "./lib/assistantChoice";
 import { beep } from "./lib/beep";
 import { describeBoot, useBootPrefs } from "./lib/boot";
 import { cleanMemory, cleanupLine, cleanupSummary, formatBytes, type Cleanup } from "./lib/cleanup";
 import type { NoteRequest } from "./components/chat/ChatView";
+import type { PetView } from "./components/chat/AgentPet";
+import type { AgentContact } from "./lib/agentContacts";
 import { useChatModePrefs, type AppMode } from "./lib/chatMode";
 import { buildCommands, type AdvancedTab, type CommandContext, type SettingsSection } from "./lib/commands";
 import { useCorePrefs } from "./lib/core";
@@ -60,7 +65,9 @@ import { isWindowKind, WINDOW_KINDS, WINDOW_SPECS, type DesktopGroup, type Windo
 import { DictationContext, type DictationApi } from "./lib/dictation";
 import { useDockPrefs } from "./lib/dock";
 import { formatPrice, weatherReport } from "./lib/feeds";
-import { baseName, isInside } from "./lib/files";
+import { baseName, isInside, samePath } from "./lib/files";
+import { dirName } from "./lib/paths";
+import { PET_NOTICE_HEIGHT, PET_NOTICE_WIDTH } from "./lib/petLayout";
 import { pickHomecoming } from "./lib/greetings";
 import {
   agendaDueLine,
@@ -105,6 +112,23 @@ import { applyTheme, DEFAULT_HUE } from "./lib/theme";
 const JarvisScene = lazy(() => import("./components/JarvisScene").then((module) => ({ default: module.JarvisScene })));
 // The chat (and its Markdown) only loads with the chat mode.
 const ChatView = lazy(() => import("./components/chat/ChatView").then((module) => ({ default: module.ChatView })));
+const loadAgentPet = () => import("./components/chat/AgentPet").then((module) => ({ default: module.AgentPet }));
+const AgentPet = lazy(loadAgentPet);
+const PetActions = lazy(() => import("./components/chat/PetActions").then((module) => ({ default: module.PetActions })));
+
+function waitForViewport(ready: () => boolean) {
+  if (ready()) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("resize", resize);
+      resolve();
+    };
+    const resize = () => { if (ready()) finish(); };
+    const timer = window.setTimeout(finish, 500);
+    window.addEventListener("resize", resize);
+  });
+}
 
 declare global {
   interface Window {
@@ -194,7 +218,154 @@ const launchApp = (id: string) =>
     (error) => String(error),
   );
 
+type DesktopAssistantHandlers = Pick<AssistantOptions, "notify" | "onModelMissing" | "onFile">;
+
 export default function App() {
+  const chatMode = useChatModePrefs();
+  const [chatPrefs, setChatPrefs] = chatMode;
+  const [provider, setProvider] = useState<AssistantChoice["provider"] | null>(() => needsAssistantChoice() ? null : "claude");
+  const [voice, setVoice] = useState<AssistantOptions["voice"]>(null);
+  const [pet, setPet] = useState<{ contact: AgentContact; conversationId: string; expanded: boolean; notice: boolean } | null>(null);
+  const [petSwitching, setPetSwitching] = useState(false);
+  const [petError, setPetError] = useState("");
+  const [returning, setReturning] = useState(false);
+  const [suspended, setSuspended] = useState(false);
+  const movingPet = useRef(false);
+  const petResources = useRef(Promise.resolve<unknown>(undefined));
+  const desktopHandlers = useRef<DesktopAssistantHandlers | null>(null);
+  const notify = useCallback<AssistantOptions["notify"]>((...args) => desktopHandlers.current?.notify(...args), []);
+  const onModelMissing = useCallback(() => desktopHandlers.current?.onModelMissing(), []);
+  const onFile = useCallback<NonNullable<AssistantOptions["onFile"]>>((file) => desktopHandlers.current?.onFile?.(file), []);
+  const lite = pet !== null || suspended;
+  const assistant = useAssistant({
+    provider, voice: lite ? null : voice, notify, onModelMissing, onFile, warmWhileIdle: !lite,
+    notesMode: !lite && chatPrefs.mode === "chat" && chatPrefs.section === "notes",
+  });
+  const workCount = assistant.answering.length;
+
+  useEffect(() => {
+    // A WebView reload discards the pet UI. Restore native bounds before the full app returns.
+    if (isTauri()) {
+      void invoke<boolean>("pet_window", { view: "desktop" }).then((restored) => {
+        if (restored) return invoke("pet_resources", { suspended: false });
+      }).catch(() => undefined);
+    }
+  }, []);
+  useEffect(() => {
+    if (!lite || !isTauri()) return;
+    const setResources = (suspended: boolean) => {
+      petResources.current = petResources.current.then(() => invoke("pet_resources", { suspended })).catch(() => undefined);
+    };
+    setResources(true);
+    return () => setResources(false);
+  }, [lite]);
+  useEffect(() => {
+    if (lite && isTauri()) void cleanMemory().catch(() => undefined);
+  }, [lite, workCount]);
+  useEffect(() => {
+    if (!suspended) return;
+    const window = getCurrentWindow();
+    const reopen = window.onFocusChanged(({ payload }) => { if (payload) setSuspended(false); });
+    void Promise.all([window.isFocused(), window.isMinimized()]).then(([focused, minimized]) => {
+      if (focused && !minimized) setSuspended(false);
+    }).catch(() => undefined);
+    return () => { void reopen.then((unlisten) => unlisten()).catch(() => undefined); };
+  }, [suspended]);
+
+  async function enablePet(contact: AgentContact) {
+    if (movingPet.current) return;
+    movingPet.current = true;
+    try {
+      await loadAgentPet();
+      const current = assistant.conversations.find((item) => item.id === assistant.activeId && item.agent === contact.name);
+      const recent = current ?? assistant.conversations.find((item) => item.agent === contact.name);
+      // Release the desktop before its windows could save layouts measured at pet size.
+      flushSync(() => {
+        setReturning(true);
+        setPetError("");
+        setPetSwitching(true);
+        if (recent) assistant.select(recent.id, false);
+        setPet({ contact, conversationId: recent?.id ?? assistant.startWith(contact.name, false), expanded: false, notice: false });
+      });
+      if (isTauri()) await invoke("pet_window", { view: "avatar" });
+    } catch (error) {
+      setPetError(`Não foi possível ativar o modo pet. ${String(error)}`);
+      setPet(null);
+    } finally {
+      movingPet.current = false;
+      setPetSwitching(false);
+    }
+  }
+
+  async function changePetView(view: PetView) {
+    if (!pet || movingPet.current) return;
+    movingPet.current = true;
+    setPetSwitching(true);
+    const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const exit = view === "desktop" && animate
+      ? document.querySelector("[data-agent-pet]")?.animate(
+        [{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(.98)" }],
+        { duration: 120, easing: "ease-in", fill: "forwards" },
+      )
+      : undefined;
+    try {
+      await exit?.finished.catch(() => undefined);
+      if (isTauri()) {
+        if (pet.expanded && view === "avatar" && animate) {
+          flushSync(() => setPet({ ...pet, expanded: false, notice: false }));
+        }
+        await invoke("pet_window", { view, animate });
+        if (view === "desktop") await waitForViewport(() => window.innerWidth > 400);
+        if (view === "notice") {
+          await waitForViewport(() =>
+            Math.abs(window.innerWidth - PET_NOTICE_WIDTH) <= 1 &&
+            Math.abs(window.innerHeight - PET_NOTICE_HEIGHT) <= 1,
+          );
+        }
+      }
+      setPetError("");
+      if (view === "desktop" || view === "close") {
+        assistant.select(pet.conversationId, false);
+        setChatPrefs((current) => ({ ...current, mode: "chat", section: "agents" }));
+        setSuspended(view === "close" && isTauri());
+        setPet(null);
+      } else {
+        setPet({ ...pet, expanded: view === "chat", notice: view === "notice" });
+      }
+    } catch (error) {
+      exit?.cancel();
+      setPet(pet);
+      setPetError(String(error));
+    } finally {
+      movingPet.current = false;
+      setPetSwitching(false);
+    }
+  }
+
+  if (lite) {
+    return (
+      <Suspense fallback={null}>
+        {isTauri() && (pet || workCount > 0) && <PetActions />}
+        {pet && <AgentPet contact={pet.contact} assistant={assistant} conversationId={pet.conversationId} expanded={pet.expanded} notice={pet.notice}
+          error={petError} switching={petSwitching} onView={(view) => void changePetView(view)} />}
+      </Suspense>
+    );
+  }
+  return <DesktopApp assistant={assistant} provider={provider} setProvider={setProvider} setVoice={setVoice}
+    desktopHandlers={desktopHandlers} chatMode={chatMode} returning={returning} petError={petError} onPet={(contact) => void enablePet(contact)} />;
+}
+
+function DesktopApp({ assistant, provider, setProvider, setVoice, desktopHandlers, chatMode, returning, petError, onPet }: {
+  assistant: Assistant;
+  provider: AssistantChoice["provider"] | null;
+  setProvider: (provider: AssistantChoice["provider"]) => void;
+  setVoice: (voice: AssistantOptions["voice"]) => void;
+  desktopHandlers: RefObject<DesktopAssistantHandlers | null>;
+  chatMode: ReturnType<typeof useChatModePrefs>;
+  returning: boolean;
+  petError: string;
+  onPet: (contact: AgentContact) => void;
+}) {
   const audio = useAudioAnalyzer();
   const { settings, update, flush } = useSettings();
   const models = useModels();
@@ -224,7 +395,7 @@ export default function App() {
   const [dockPrefs, setDockPrefs] = useDockPrefs();
   const [corePrefs, setCorePrefs] = useCorePrefs();
   // The app's two faces: the holographic desktop, or the agent's chat over it.
-  const [chatPrefs, setChatPrefs] = useChatModePrefs();
+  const [chatPrefs, setChatPrefs] = chatMode;
   const chat = chatPrefs.mode === "chat";
   // The GPU is only probed for a quality level once the 3D hologram is in use.
   const { preset, cycle, decline } = useQuality(corePrefs.mode === "3d");
@@ -235,7 +406,10 @@ export default function App() {
   }, []);
   const tuiLook = useMemo(() => tuiSurface(tuiPrefs), [tuiPrefs]);
   /** The BIOS-style startup screen is showing. */
-  const [booting, setBooting] = useState(() => bootPrefs.enabled);
+  const [booting, setBooting] = useState(() => bootPrefs.enabled && !returning);
+  const choosingAssistant = provider === null;
+  const starting = booting || choosingAssistant;
+  const pendingBoot = useRef<boolean | null>(null);
   const [firstFrame, setFirstFrame] = useState(false);
   /** When the hologram started powering on after the boot (null: it was simply on). */
   const [ignitedAt, setIgnitedAt] = useState<number | null>(null);
@@ -425,7 +599,7 @@ export default function App() {
   const onAssistantFile = useCallback(
     ({ path, content, done }: FileRequest) => {
       if (!jarvisFolder) return;
-      const kind = isInside(path, jarvisFolder.notes) ? "markdown" : isInside(path, jarvisFolder.agents) && /\.md$/i.test(path) ? "agent" : null;
+      const kind = isInside(path, jarvisFolder.notes) ? "markdown" : samePath(dirName(path), jarvisFolder.agents) && /\.md$/i.test(path) ? "agent" : null;
       if (!kind) return;
       if (content !== null) written.current.set(path, content);
       const file = { path, content: content ?? written.current.get(path) ?? null, done };
@@ -444,10 +618,20 @@ export default function App() {
     },
     [jarvisFolder, openWindow],
   );
-  const assistant = useAssistant({ voice: coreVoice, notify: notifyVoice, onModelMissing: showModelMissing, onFile: onAssistantFile });
+  useLayoutEffect(() => {
+    desktopHandlers.current = { notify: notifyVoice, onModelMissing: showModelMissing, onFile: onAssistantFile };
+    return () => { desktopHandlers.current = null; };
+  }, [desktopHandlers, notifyVoice, showModelMissing, onAssistantFile]);
+  useEffect(() => {
+    setVoice(coreVoice);
+    return () => setVoice(null);
+  }, [setVoice, coreVoice]);
+  useEffect(() => {
+    if (petError) notifyVoice(petError, "error");
+  }, [petError, notifyVoice]);
   const [historyOpen, setHistoryOpen] = useState(false);
   /** An answer already on screen (in the core) as the chat comes in: it is not said again there. */
-  const heardInCore = useRef<number | null>(null);
+  const heardInCore = useRef(returning && assistant.turn?.done ? assistant.turn.id : null);
   const answered = useRef(assistant.turn);
   answered.current = assistant.turn;
   const setMode = useCallback(
@@ -458,6 +642,7 @@ export default function App() {
     [setChatPrefs],
   );
   const toggleMode = useCallback(() => setMode(chat ? "desktop" : "chat"), [chat, setMode]);
+
   /** A note a conversation's card asked to see, for the chat's notes section. */
   const [noteRequest, setNoteRequest] = useState<NoteRequest | null>(null);
   // What jv_agent shows as the interview.
@@ -581,6 +766,7 @@ export default function App() {
   // JARVIS's voice shortcuts: what he answers at once here, what goes to Claude Code with its instructions.
   const { ask: askJarvis } = assistant;
   shortcutHandler.current = ({ action, text, said }: ShortcutEvent) => {
+    if (choosingAssistant) return;
     audio.pulse();
     const now = new Date();
     switch (action) {
@@ -661,7 +847,7 @@ export default function App() {
         return reply(said, line("desktopMode", userName));
       case "cleanup":
         return void runCleanup().then(
-          (result) => reply(said, result ? cleanupLine(result, userName) : line("desktopOnly", userName)),
+          (result) => reply(said, result ? cleanupLine(result, userName, provider ?? undefined) : line("desktopOnly", userName)),
           (error: unknown) => notifyVoice(String(error), "error"),
         );
       case "reminder": {
@@ -727,7 +913,7 @@ export default function App() {
   /** A note or an agent JARVIS wrote: the app of the desktop that shows it. */
   const fileWindow = useCallback(
     (path: string): WindowKind | null =>
-      !jarvisFolder ? null : isInside(path, jarvisFolder.notes) ? "markdown" : isInside(path, jarvisFolder.agents) && /\.md$/i.test(path) ? "agent" : null,
+      !jarvisFolder ? null : isInside(path, jarvisFolder.notes) ? "markdown" : samePath(dirName(path), jarvisFolder.agents) && /\.md$/i.test(path) ? "agent" : null,
     [jarvisFolder],
   );
   const previewVoice = useCallback(async () => {
@@ -844,6 +1030,7 @@ export default function App() {
   const closeSearch = useCallback(() => setSearchOpen(false), []);
 
   const { paused, focused, reveal } = useWindowControls({
+    alreadyRevealed: returning,
     onToggleVoice: () => void toggleVoice(),
     pushToTalk,
     onHoldVoice: (phase) => void holdVoice(phase),
@@ -863,9 +1050,8 @@ export default function App() {
     setFirstFrame(true);
   }, [reveal]);
   // After the boot the planet powers on (a surge at the start and as it settles) and JARVIS says hello.
-  const finishBoot = useCallback(
+  const completeBoot = useCallback(
     (openSettings: boolean) => {
-      setBooting(false);
       setIgnitedAt(performance.now());
       setGreetingText(null);
       setGreeting(Date.now());
@@ -875,6 +1061,17 @@ export default function App() {
     },
     [audio],
   );
+  const finishBoot = useCallback((openSettings: boolean) => {
+    setBooting(false);
+    if (choosingAssistant) pendingBoot.current = openSettings;
+    else completeBoot(openSettings);
+  }, [choosingAssistant, completeBoot]);
+  const onChooseAssistant = useCallback((choice: AssistantChoice) => {
+    setProvider(choice.provider);
+    const setup = pendingBoot.current;
+    pendingBoot.current = null;
+    if (setup !== null) completeBoot(setup);
+  }, [completeBoot, setProvider]);
   const endGreeting = useCallback(() => {
     setGreeting(null);
     setGreetingText(null);
@@ -1053,6 +1250,7 @@ export default function App() {
         action: runAction,
         dictate: (text) => setDictatedInTest({ id: Date.now(), text }),
       };
+      return () => { delete window.__JARVIS__; };
     }
   }, [audio.signals, audio.status, preset.level, hear, onWindowCommand, onCloseGroup, onMusic, onPomodoro, onShortcut, ask, runAction]);
 
@@ -1089,7 +1287,7 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <main className="fixed inset-0 overflow-hidden bg-hud-void">
+      <main className={`fixed inset-0 overflow-hidden bg-hud-void${returning ? " desktop-from-pet" : ""}`}>
         {/* The desktop: under the chat it stays as it was, still (nothing ticks) and out of reach. */}
         <div data-testid="desktop-layer" inert={chat}>
         {/* Hidden or minimised, behind a maximised app or under the chat: nothing to draw. The
@@ -1098,7 +1296,7 @@ export default function App() {
           <Suspense fallback={null}>
             <JarvisScene
               quality={preset}
-              ignition={booting || coreDark ? "standby" : ignitedAt}
+              ignition={starting || coreDark ? "standby" : ignitedAt}
               signals={audio.signals}
               sample={audio.sample}
               paused={paused || ((covered || chat) && firstFrame)}
@@ -1109,7 +1307,7 @@ export default function App() {
           </Suspense>
         ) : corePrefs.mode === "2d" ? (
           <FlatCore
-            ignition={booting || coreDark ? "standby" : ignitedAt}
+            ignition={starting || coreDark ? "standby" : ignitedAt}
             signals={audio.signals}
             sample={audio.sample}
             paused={paused || ((covered || chat) && firstFrame)}
@@ -1121,7 +1319,7 @@ export default function App() {
         )}
         <VoiceCaption heard={engine.heard} transcribing={engine.transcribing || assistant.phase === "transcribing"} />
         {greeting !== null && <Greeting key={greeting} name={userName} sound={bootPrefs.sound} text={greetingText ?? undefined} onDone={endGreeting} />}
-        {corePrefs.mode !== "off" && !booting && greeting === null && (
+        {corePrefs.mode !== "off" && !starting && greeting === null && (
           <CoreButton phase={assistant.phase} onPress={assistant.press} onRelease={assistant.release} />
         )}
         {assistant.turn && greeting === null && !chat && (
@@ -1134,7 +1332,7 @@ export default function App() {
         </div>
         {/* Invisible strip to move the frameless window (double click toggles maximise). */}
         <div data-tauri-drag-region className="fixed inset-x-0 top-0 z-20 h-7" />
-        {chat && !booting && (
+        {chat && !starting && (
           <DictationContext.Provider value={chatDictation}>
           <Suspense fallback={null}>
             <ChatView
@@ -1144,6 +1342,7 @@ export default function App() {
               onSpeak={(speak) => setChatPrefs((current) => ({ ...current, speak }))}
               speech={chatSpeech}
               onDesktop={() => setMode("desktop")}
+              onPet={onPet}
               notice={dock.notice}
               canOpen={(path) => fileWindow(path) !== null}
               onOpenFile={(path) => {
@@ -1180,7 +1379,7 @@ export default function App() {
         )}
         {/* Like the dock, the bar comes in after the boot screen. */}
         <AnimatePresence>
-          {taskbar && !booting && (
+          {taskbar && !starting && (
             <Taskbar
               // Under the chat the desktop's windows are out of reach: the bar does not offer them.
               windows={chat ? NO_WINDOWS : workspace.windows}
@@ -1200,7 +1399,6 @@ export default function App() {
               onSettings={() => setSettingsOpen(true)}
               chat={chat}
               onMode={toggleMode}
-              paused={paused}
               modules={taskbarModules}
             />
           )}
@@ -1214,7 +1412,7 @@ export default function App() {
           onSelect={onDockSelect}
           onVoiceHold={pushToTalk ? (phase) => void holdVoice(phase) : undefined}
           recording={recording}
-          entered={!booting}
+          entered={!starting}
           visible={dockPrefs.visible}
           magnify={dockPrefs.magnify}
           armed={[
@@ -1244,7 +1442,7 @@ export default function App() {
         <AssistantDrawer
           open={historyOpen && !chat}
           onOpenChange={setHistoryOpen}
-          showToggle={corePrefs.mode !== "off" && !booting}
+          showToggle={corePrefs.mode !== "off" && !starting}
           items={assistant.items}
           turn={assistant.turn}
           busy={assistant.busy}
@@ -1274,7 +1472,7 @@ export default function App() {
           modelErrors={models.errors}
           onDownload={(id) => void models.download(id)}
           onTestApp={launchApp}
-          onCleanMemory={() => runCleanup().then((result) => (result ? cleanupSummary(result) : "Disponível no app desktop."))}
+          onCleanMemory={() => runCleanup().then((result) => (result ? cleanupSummary(result, provider ?? undefined) : "Disponível no app desktop."))}
           onOpenAdvanced={openAdvanced}
           section={settingsSection}
           speech={{ ...speech, prefs: speechPrefs, onPrefs: setSpeechPrefs, onDownload: speech.download, onPreview: () => void previewVoice() }}
@@ -1305,6 +1503,7 @@ export default function App() {
         />
         <Spotlight open={searchOpen} session={searchSession} onClose={closeSearch} commands={commands} />
         {booting && <BootSequence started={firstFrame} sound={bootPrefs.sound} info={bootInfo} onDone={finishBoot} />}
+        {!booting && choosingAssistant && <AssistantPicker onChoose={onChooseAssistant} />}
       </main>
     </MotionConfig>
   );

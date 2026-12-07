@@ -29,7 +29,7 @@ Terceira fase do [modo chat](../chat-mode/spec.md), sobre a [área de notas](../
 | Clicar num link para uma nota que não existe | A nota é criada com esse nome e abre | `workspace_create` |
 | Escrever `#projeto` | Na leitura, vira uma tag clicável que filtra a lista | Local |
 | Abrir uma nota citada por outras | O rodapé "Mencionada em" lista quem a cita | Local |
-| Clicar em "Grafo" | O grafo 3D toma o lugar do editor | Local (three.js) |
+| Clicar em "Trilhar rede" | O grafo 3D toma o lugar do editor | Local (three.js) |
 | Clicar num nó do grafo | A nota abre no editor; uma tag filtra a lista | Local |
 
 ## Goals and Success Criteria
@@ -133,7 +133,7 @@ Terceira fase do [modo chat](../chat-mode/spec.md), sobre a [área de notas](../
 | RF-002 | Um link DEVE ser resolvido pelo título da nota, sem diferenciar maiúsculas nem acentos; se não houver, pelo título sem o prefixo de data `AAAA-MM-DD ` (as notas do JARVIS). Com mais de uma candidata, vale a alterada mais recentemente. | US1 |
 | RF-003 | Na leitura da nota, um link DEVE aparecer como um link clicável que abre a nota; um link sem nota aparece esmaecido e, ao clicar, cria a nota com esse nome e a abre. Uma tag aparece como uma etiqueta clicável que põe `#tag` na busca da lista. | US1 |
 | RF-004 | A nota aberta DEVE listar, no rodapé "Mencionada em", as notas que têm um link para ela, cada uma clicável. Sem menções, o rodapé não aparece. | US1 |
-| RF-005 | A lista de notas DEVE ter o botão "Grafo", que troca o editor pelo grafo e de volta; a escolha fica em `jarvis.notesGraph`. | US2 |
+| RF-005 | A lista de notas DEVE ter o botão "Trilhar rede", que troca o editor pelo grafo e de volta; a escolha fica em `jarvis.notesGraph`. | US2 |
 | RF-006 | O grafo DEVE ter um nó por nota, um por tag e um por alvo de link sem nota; uma aresta por link (nota → nota, com direção: A citar B e B citar A são duas) e uma por tag (nota → tag), sem repetir. O tamanho do nó cresce com o número de ligações. | US2 |
 | RF-007 | O grafo DEVE ser desenhado em 3D, com as cores do tema: notas em `hud-holo`, tags em `hud-amber`, notas ainda não criadas em `hud-text` esmaecido, e a nota aberta em `hud-light`. Arrastar gira, a roda aproxima e afasta. Parado, ele gira devagar (menos com "reduzir movimento"). | US2 |
 | RF-008 | Passar o ponteiro sobre um nó DEVE mostrar o nome dele e destacar o nó e os vizinhos, esmaecendo o resto. Os nós com mais ligações e a nota aberta mostram o nome sempre. | US2 |
@@ -217,7 +217,7 @@ Terceira fase do [modo chat](../chat-mode/spec.md), sobre a [área de notas](../
 **Related Story:** US2.
 
 - **Given** a seção Notas com notas ligadas
-- **When** o usuário clica em "Grafo"
+- **When** o usuário clica em "Trilhar rede"
 - **Then** o grafo aparece no lugar do editor, com um nó por nota, tag e link sem nota, e um contexto WebGL existe; a escolha continua depois de recarregar.
 
 **Coverage Status:** coberto — `tests/notes-graph.spec.ts` — "the graph draws the notes and their links in 3D, and a node opens its note".
@@ -339,7 +339,10 @@ Terceira fase do [modo chat](../chat-mode/spec.md), sobre a [área de notas](../
   - As cores vêm dos tokens `--color-hud-*`, lidos uma vez ao montar (convertidos por um canvas 2D, porque o three.js não entende todas as notações de cor do CSS).
   - Ao desmontar: para o laço, solta geometrias e materiais, `renderer.dispose()` e `forceContextLoss()`, e tira o canvas (RNF-001).
   - A lista equivalente (RF-010) fica numa `nav` "Nós do grafo", visível só para leitores de tela e para o foco do teclado.
-- **Layout:** ocupa a área do editor; a legenda (notas, tags, a criar) e a contagem ficam no canto inferior esquerdo.
+- **Layout:** ocupa a área do editor, com fundo escuro e grade sutil. O cabeçalho mostra a contagem e oferece zoom, reenquadramento e lista de nós. A legenda usa as cores do grafo e o rodapé identifica o nó em destaque.
+- **Physics:** os nós acumulam velocidade amortecida em passos regulares. O nó acompanha o ponteiro durante o arraste e leva parte da velocidade ao ser solto. A nuvem recentraliza aos poucos. A rotação recebe inércia ao soltar, respeitando a preferência por movimento reduzido.
+- **Explorer selection:** com Grafo ativo, selecionar uma nota pelo explorador ilumina o nó escolhido, seus vizinhos de primeiro grau e as ligações diretas. Os demais nós, rótulos e ligações ficam atenuados. Os pulsos continuam visíveis. Uma nota fora do limite de renderização entra no grafo quando selecionada. Com Grafo desligado, selecionar uma nota abre o editor em Escrever. Clicar num nó continua abrindo sua nota.
+- **Clear selection:** clicar no fundo do grafo remove o destaque e restaura o brilho normal. Arrastar para girar preserva o foco. A última nota aberta continua disponível ao voltar ao editor.
 
 ### Interaction Flow
 
@@ -413,7 +416,7 @@ Ver [persistência](../../domain/persistence.md).
 | `src/lib/notesGraph.ts` | Links, tags, grafo, backlinks, simulação e preferências |
 | `src/components/chat/NotesGraph.tsx` | O grafo 3D e a lista equivalente (novo, lazy) |
 | `src/components/chat/NotesPanel.tsx` | Links e tags clicáveis na leitura; "Mencionada em" |
-| `src/components/chat/NotesList.tsx` | Botão "Grafo"; a busca passa a ser controlada de fora (uma tag clicada a preenche) |
+| `src/components/chat/NotesList.tsx` | Botão "Trilhar rede"; a busca passa a ser controlada de fora (uma tag clicada a preenche) |
 | `src/components/chat/ChatView.tsx` | O índice (`buildGraph`), a busca e a troca editor ↔ grafo |
 | `src/App.tsx` | Repassa `paused` e `focused` ao chat, para o relógio de quadros |
 | `src-tauri/assistant-persona.md`, `src-tauri/src/assistant.rs` | A regra dos links e o teste dela |
@@ -528,7 +531,7 @@ Em `src-tauri`: `cargo test --lib -- assistant::`.
 - [x] T008 [US1] Links, tags e backlinks na leitura; busca controlada
   - Aceite: AC-001 a AC-004
   - Arquivos permitidos: `src/components/chat/NotesPanel.tsx`, `NotesList.tsx`, `ChatView.tsx`
-- [x] T009 [US2] `NotesGraph` e o botão "Grafo"
+- [x] T009 [US2] `NotesGraph` e o botão "Trilhar rede"
   - Aceite: AC-005 a AC-008
   - Arquivos permitidos: `src/components/chat/NotesGraph.tsx`, `NotesList.tsx`, `ChatView.tsx`, `src/App.tsx`
 
@@ -572,7 +575,7 @@ Pedido do usuário: "melhore o efeito de animações de sinapses, deixe mais par
 
 ## Rollback Plan
 
-1. Tire o botão "Grafo" e o `NotesGraph`; apague `src/components/chat/NotesGraph.tsx`.
+1. Tire o botão "Trilhar rede" e o `NotesGraph`; apague `src/components/chat/NotesGraph.tsx`.
 2. Tire `linkedMarkdown` e o rodapé de backlinks do `NotesPanel`: links e tags voltam a ser texto.
 3. Apague `src/lib/notesGraph.ts` e o teste; tire `notes-graph` do `testMatch`.
 4. Desfaça a regra da persona. As notas escritas com `[[links]]` continuam válidas como texto.

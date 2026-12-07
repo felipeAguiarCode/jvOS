@@ -118,8 +118,13 @@ export interface NotesGraphData {
  * The notes as a graph: a node per note, per tag and per link with no note yet; an edge per link
  * between two notes and per tag of a note, each once. Over the limit, the latest notes stay.
  */
-export function buildGraph(notes: Note[], limit = MAX_NODES): NotesGraphData {
-  const shown = [...notes].sort((a, b) => b.modified - a.modified).slice(0, limit);
+export function buildGraph(notes: Note[], limit = MAX_NODES, selected: string | null = null): NotesGraphData {
+  const ordered = [...notes].sort((a, b) => b.modified - a.modified);
+  const shown = ordered.slice(0, limit);
+  if (selected && shown.length > 0 && !shown.some((note) => note.path === selected)) {
+    const note = ordered.find((item) => item.path === selected);
+    if (note) shown[shown.length - 1] = note;
+  }
   const nodes: GraphNode[] = [];
   const index = new Map<string, number>();
   const node = (id: string, kind: GraphNode["kind"], label: string) => {
@@ -256,6 +261,10 @@ const FISSURE = 0.5;
 export const BRAIN = [1.1, 0.8, 1.3];
 /** The brain reaches this many times the nodes' typical distance from the centre: the far ones are brought in to it. */
 const REACH = 1.3;
+const DAMPING = 0.76;
+const FORCE_STEP = 0.29;
+const CENTER_STEP = 0.16;
+const BOUNDARY_STEP = 0.26;
 
 /**
  * Nodes pushed apart by each other, pulled together by their edges and gently to the centre
@@ -277,15 +286,32 @@ export function createSimulation(count: number, edges: Pick<GraphEdge, "source" 
   /** The distance nodes like to keep. */
   const ideal = (radius * 1.6) / Math.cbrt(Math.max(count, 1));
   const moves = new Float32Array(count * 3);
+  const velocity = new Float32Array(count * 3);
   let temperature = radius * 0.12;
   const floor = radius * 0.0015;
 
   let held: number | null = null;
+  const drag = new Float32Array(3);
   const hold = (node: number | null, x = 0, y = 0, z = 0) => {
-    held = node !== null && node >= 0 && node < count ? node : null;
+    const next = node !== null && node >= 0 && node < count ? node : null;
+    if (next === null && held !== null) {
+      const length = Math.hypot(...drag);
+      const carry = length ? Math.min(0.45, radius * 0.025 / length) : 0;
+      for (let axis = 0; axis < 3; axis++) velocity[held * 3 + axis] = drag[axis] * carry;
+      drag.fill(0);
+    }
     // Warm enough for the neighbours to follow, and to settle again once it is let go.
     temperature = Math.max(temperature, radius * 0.03);
-    if (held !== null) positions.set([x, y, z], held * 3);
+    if (next !== null) {
+      const offset = next * 3;
+      const point = [x, y, z];
+      for (let axis = 0; axis < 3; axis++) {
+        drag[axis] = (next === held ? drag[axis] * 0.45 : 0) + (point[axis] - positions[offset + axis]) * 0.55;
+        positions[offset + axis] = point[axis];
+        velocity[offset + axis] = 0;
+      }
+    }
+    held = next;
   };
 
   const step = () => {
@@ -339,16 +365,25 @@ export function createSimulation(count: number, edges: Pick<GraphEdge, "source" 
       const mz = moves[i * 3 + 2] - positions[i * 3 + 2] * pull * SHAPE[2];
       const length = Math.hypot(mx, my, mz);
       // The one in hand stays in hand.
-      const limited = i === held || length < 1e-6 ? 0 : Math.min(length, temperature) / length;
-      positions[i * 3] += mx * limited;
-      positions[i * 3 + 1] += my * limited;
-      positions[i * 3 + 2] += mz * limited;
+      if (i !== held) {
+        const offset = i * 3;
+        const acceleration = length < 1e-6 ? 0 : FORCE_STEP * Math.min(length, temperature) / length;
+        velocity[offset] = velocity[offset] * DAMPING + mx * acceleration;
+        velocity[offset + 1] = velocity[offset + 1] * DAMPING + my * acceleration;
+        velocity[offset + 2] = velocity[offset + 2] * DAMPING + mz * acceleration;
+        const speed = Math.hypot(velocity[offset], velocity[offset + 1], velocity[offset + 2]);
+        const limit = speed > temperature ? temperature / speed : 1;
+        for (let axis = 0; axis < 3; axis++) {
+          velocity[offset + axis] *= limit;
+          positions[offset + axis] += velocity[offset + axis];
+        }
+      }
       for (let axis = 0; axis < 3; axis++) centre[axis] += positions[i * 3 + axis] / count;
     }
     // The whole graph stays around the origin, where the camera looks.
     // With a node in hand nothing shifts under the pointer: the centring and the brain's edge wait.
     if (held === null) {
-      for (let i = 0; i < count; i++) for (let axis = 0; axis < 3; axis++) positions[i * 3 + axis] -= centre[axis];
+      for (let i = 0; i < count; i++) for (let axis = 0; axis < 3; axis++) positions[i * 3 + axis] -= centre[axis] * CENTER_STEP;
       contain();
     }
     temperature *= 0.97;
@@ -365,7 +400,10 @@ export function createSimulation(count: number, edges: Pick<GraphEdge, "source" 
     size = Math.max(ideal, REACH * Math.sqrt(squares / count));
     for (let i = 0; i < count; i++) {
       const out = depth(i);
-      if (out > size) for (let axis = 0; axis < 3; axis++) positions[i * 3 + axis] *= size / out;
+      if (out > size) {
+        const scale = 1 - (1 - size / out) * BOUNDARY_STEP;
+        for (let axis = 0; axis < 3; axis++) positions[i * 3 + axis] *= scale;
+      }
     }
   };
 

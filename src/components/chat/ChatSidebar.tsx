@@ -2,7 +2,6 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, Pencil, Search, Trash2, X } from "lucide-react";
 import type { Conversation } from "../../lib/assistant";
 import { conversationPreview, matchesConversation, type ChatSection } from "../../lib/chatMode";
-import { AgentAvatar } from "./AgentAvatar";
 import { CoreAvatar } from "./CoreAvatar";
 
 const TIME = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
@@ -27,25 +26,39 @@ interface ChatSidebarProps {
   onSection: (section: ChatSection) => void;
   /** The notes list, shown in place of the conversations in the notes section. */
   notes: ReactNode;
-  /** …and the agents to talk to, in theirs. */
-  agents: ReactNode;
   /** Folded away: a narrow strip, and what is on screen takes the room. */
   collapsed: boolean;
   onCollapsed: (collapsed: boolean) => void;
 }
 
 const SECTIONS: { section: ChatSection; label: string }[] = [
-  { section: "conversations", label: "Conversas" },
+  { section: "conversations", label: "Chats" },
   { section: "notes", label: "Notas" },
   { section: "agents", label: "Agentes" },
 ];
+
+export function ChatSectionTabs({ section, onSection }: Pick<ChatSidebarProps, "section" | "onSection">) {
+  return (
+    <div role="tablist" aria-label="Seções do chat" className="flex items-center gap-0.5">
+      {SECTIONS.map((item) => (
+        <button key={item.section} type="button" role="tab" aria-selected={section === item.section}
+          onClick={() => onSection(item.section)}
+          className={`cursor-pointer rounded-full px-2.5 py-1.5 text-[13px] font-medium outline-none transition focus-visible:ring-1 focus-visible:ring-hud-light/50 ${
+            section === item.section ? "bg-chat-active text-hud-light" : "text-hud-text/55 hover:bg-hud-light/6 hover:text-hud-light"
+          }`}>
+          {item.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /**
  * The chat's side bar: its sections on top (the conversations, the notes) and the one chosen
  * under them. The conversations come newest first, with a search, a new one, and each one's
  * rename and delete.
  */
-export function ChatSidebar({ conversations, activeId, answering, onSelect, onCreate, onRename, onRemove, section, onSection, notes, agents, collapsed, onCollapsed }: ChatSidebarProps) {
+export function ChatSidebar({ conversations, activeId, answering, onSelect, onCreate, onRename, onRemove, section, onSection, notes, collapsed, onCollapsed }: ChatSidebarProps) {
   const [query, setQuery] = useState("");
   /** The conversation being renamed, and the name so far. */
   const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
@@ -102,21 +115,8 @@ export function ChatSidebar({ conversations, activeId, answering, onSelect, onCr
         >
           <PanelLeftClose size={18} strokeWidth={1.7} />
         </button>
-        <div role="tablist" aria-label="Seções do chat" className="flex flex-1 gap-0.5">
-          {SECTIONS.map((item) => (
-            <button
-              key={item.section}
-              type="button"
-              role="tab"
-              aria-selected={section === item.section}
-              onClick={() => onSection(item.section)}
-              className={`cursor-pointer rounded-full px-2.5 py-1.5 text-[13px] font-medium outline-none transition focus-visible:ring-1 focus-visible:ring-hud-light/50 ${
-                section === item.section ? "bg-chat-active text-hud-light" : "text-hud-text/55 hover:bg-hud-light/6 hover:text-hud-light"
-              }`}
-            >
-              {item.label}
-            </button>
-          ))}
+        <div className="flex-1">
+          <ChatSectionTabs section={section} onSection={onSection} />
         </div>
         {section === "conversations" && (
           <button
@@ -132,8 +132,6 @@ export function ChatSidebar({ conversations, activeId, answering, onSelect, onCr
       </div>
       {section === "notes" ? (
         notes
-      ) : section === "agents" ? (
-        agents
       ) : (
         <>
       <label className="relative mx-3 mb-2 block">
@@ -158,7 +156,6 @@ export function ChatSidebar({ conversations, activeId, answering, onSelect, onCr
               data-testid="chat-conversation"
               data-active={active || undefined}
               data-unread={conversation.unread || undefined}
-              data-agent={conversation.agent}
               className={`group relative rounded-xl ${active ? "bg-chat-active" : "hover:bg-hud-light/5"}`}
             >
               {renaming ? (
@@ -196,7 +193,7 @@ export function ChatSidebar({ conversations, activeId, answering, onSelect, onCr
                   onClick={() => onSelect(conversation.id)}
                   className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-2.5 py-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-hud-light/50"
                 >
-                  {conversation.agent ? <AgentAvatar size={46} /> : <CoreAvatar size={46} />}
+                  <CoreAvatar size={46} />
                   <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-2">
                     {answering.includes(conversation.id) ? (
@@ -208,7 +205,6 @@ export function ChatSidebar({ conversations, activeId, answering, onSelect, onCr
                     <time className={`shrink-0 text-[11px] group-hover:invisible group-focus-within:invisible ${active ? "text-hud-light/75" : "text-hud-text/40"}`}>{when(conversation.updatedAt)}</time>
                   </span>
                   <span className={`mt-0.5 flex items-center gap-1.5 text-[13px] ${active ? "text-hud-light/80" : "text-hud-text/50"}`}>
-                    {conversation.agent && <span className="shrink-0 rounded bg-hud-amber/15 px-1 font-mono text-[10px] text-hud-amber">{conversation.agent}</span>}
                     <span className="truncate">{conversationPreview(conversation) || "Sem mensagens"}</span>
                   </span>
                   </span>

@@ -267,7 +267,7 @@ pub fn read(root: &Root, rel: &str) -> Result<FileContent, String> {
 static TEMP_COUNTER: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(windows)]
-fn replace_file(target: &Path, replacement: &Path) -> bool {
+pub(crate) fn replace_file(target: &Path, replacement: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -287,7 +287,7 @@ fn replace_file(target: &Path, replacement: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn replace_file(_: &Path, _: &Path) -> bool {
+pub(crate) fn replace_file(_: &Path, _: &Path) -> bool {
     false
 }
 

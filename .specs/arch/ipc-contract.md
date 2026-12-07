@@ -52,7 +52,9 @@ Um comando que lê ou grava em disco, sobe um processo ou usa a rede é `async f
 
 | Comando | Argumentos | Retorno |
 |---|---|---|
-| `assistant_ask` | `text`, `sessionId?`, `conversationId?`, `agent?`, `onEvent: Channel<AssistantEvent>` | `()`. Cada `conversationId` tem o seu `claude.exe` (sem id: `"main"`); `agent` faz um contato responder ali, com o confinamento do JARVIS. Erros: "Ainda estou respondendo." (a conversa já responde), "Já estou respondendo em 5 conversas. Espere uma terminar." ([agent-contacts](../features/agent-contacts/spec.md)) |
+| `assistant_ask` | `text`, `sessionId?`, `conversationId?`, `agent?`, `attachments?: string[]`, `onEvent: Channel<AssistantEvent>` | `()`. Os caminhos absolutos em `attachments` são aceitos nos chats dos agentes. As fotos viram entrada visual do provedor. |
+| `agent_artifact_preview` | `path` | Imagem local como URL de dados, quando há prévia |
+| `agent_artifact_save` | `path, destination` | Copia um resultado para o destino escolhido no diálogo Salvar |
 | `assistant_warm` | `sessionId?`, `conversationId?`, `agent?` | `()` (pré-aquece o `claude.exe` da conversa e encerra os ociosos das outras) |
 | `assistant_cancel` | `conversationId?` | `()` (só essa conversa) |
 | `assistant_reset` | `conversationId?` | `()` (só essa conversa) |
@@ -67,7 +69,17 @@ Um comando que lê ou grava em disco, sobe um processo ou usa a rede é `async f
 | Comando | Argumentos | Retorno |
 |---|---|---|
 | `agent_drafts` | — | nomes em `Agentes\` |
-| `agent_contacts` | — | `AgentContact[]` (`name`, `description`): os agentes que o JARVIS instalou, com rascunho válido |
+| `agent_contacts` | — | Contatos ativos com `name`, `description`, `displayName?`, `avatar?`, `terminalAvailable?` e `inference` com o modelo e o raciocínio efetivos |
+| `agent_contact_create` | `input: { id, displayName, description, soul, memory, avatar? }` | Contato local criado com identificador único e `terminalAvailable: false` |
+| `agent_contact_edit` | `input: { id, displayName, description, soul, memory, avatar? }` | Contato atualizado |
+| `agent_contact_delete` | `name` | Perfil arquivado, retirado do diretório |
+| `agent_profile` | `name` | `{ displayName, soul, memory }` do agente |
+| `agent_profile_save` | `name, field, text` | Valor salvo para `name`, `soul` ou `memory` |
+| `agent_tools` | `name` | Permissões do perfil |
+| `agent_tools_save` | `name, tools` | Permissões salvas para os próximos turnos |
+| `agent_model_settings` | `name` | Modelo e esforço de raciocínio por provedor |
+| `agent_model_settings_save` | `name, settings` | Preferências salvas para os próximos turnos |
+| `agent_reveal_file` | `path` | Seleciona um arquivo local no Explorador |
 | `agent_problems` | `name`, `text` | lista de problemas do rascunho |
 | `agent_install` | `name` | caminho instalado em `~/.claude/agents` |
 | `terminal_open_agent` | `name`, `task`, `cwd`, `cols`, `rows` | id do terminal (`claude --agent …`) |
@@ -202,3 +214,7 @@ O servidor fica em `src-tauri/src/mcp.rs`, e a mecânica está em [assistant-too
 2. Wrapper `#[tauri::command]` em `lib.rs`, nomeado `<domínio>_<verbo>` e com `blocking()` se bloquear. Registrar no `invoke_handler`.
 3. Tipo espelhado em `src/lib/<domínio>.ts`, com `Mirrors`, e adaptador com fallback ou fake ([P6](constitution.md#p6--funciona-fora-do-tauri)).
 4. Linha nova neste arquivo e em Entregáveis › Contratos do `spec.md` da spec dona.
+
+
+## Seleção do assistente
+assistant_choose confirma Claude ou Codex para a abertura atual. codex_status consulta conta e catálogo, codex_login inicia a autorização pelo navegador e codex_cancel_login cancela a solicitação. assistant_forget identifica o provedor da sessão.

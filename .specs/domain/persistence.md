@@ -109,3 +109,15 @@ Ver [testing](../arch/testing.md).
 - `~/.claude/projects/*/<sessão>.jsonl`: sessões do Claude Code. O app só confere se existem antes de `--resume`.
 - `~/.claude/agents/` (ou `CLAUDE_CONFIG_DIR`): destino de `agent_install`.
 - O `settings.json` do Windows Terminal é **lido** pelo jv_sh para listar perfis.
+
+
+## Provedor do assistente
+jarvis.assistantChoice guarda provedor e modelo Codex confirmados. Em jarvis.conversations, sessionId continua sendo Claude e codexThreadId identifica a sessão Codex. Credenciais e sessões do Codex ficam no perfil nativo dedicado ao JARVIS.
+
+## Perfis dos agentes
+
+Em `Documentos/JARVIS/Agentes/<id>/`, `display-name.txt` guarda o nome de exibição, `soul.md` guarda as instruções e `memory.md` guarda o contexto do agente. Sem arquivos de perfil, o nome usa o identificador, o Soul usa o corpo do rascunho e a memória começa vazia.
+
+Nos contatos criados pelo diretório, `.contato.json` guarda a descrição e registra o contato depois que os arquivos do perfil são gravados. `.instalados.json` registra as instalações do Claude Code.
+
+A variante do Pixelbot fica em `.contato.json` nos contatos locais. A descrição e a variante editadas nos contatos instalados ficam em `.identidade.json`. As permissões ficam em `.ferramentas.json` e começam habilitadas quando o arquivo ainda não existe. `.modelo.json` guarda modelo e raciocínio específicos para Claude e Codex. Perfis excluídos ficam em `Agentes/.excluidos/<id>` e o identificador continua reservado.

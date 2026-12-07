@@ -24,7 +24,7 @@ Especificação no formato inspirado no GitHub Spec Kit, com seções de desenho
 Quarta fase do [modo chat](../chat-mode/spec.md). Duas mudanças, que dependem da mesma base ([ADR-0028](../../arch/adr/0028-processo-claude-code-conversa-ate-cinco.md)):
 
 1. **Segundo plano.** Cada conversa passa a ter o seu próprio processo do Claude Code. Dá para pedir algo demorado numa conversa e seguir em outra: até 5 respondem ao mesmo tempo. Uma resposta que termina fora da tela marca a conversa como não lida e avisa.
-2. **Agentes como contatos.** Os agentes que o JARVIS instalou (jv_agent) aparecem na seção "Agentes" do chat. Conversar com um deles abre uma conversa em que quem responde é o agente, com as instruções dele e as mesmas travas do JARVIS (só `Documentos\JARVIS`, sem shell). O que precisa de mais poder continua no terminal.
+2. **Agentes como contatos.** Os agentes instalados aparecem na aba Agentes. Cada contato responde de acordo com seu perfil e exibe suas ações e arquivos no chat.
 
 | Input | Expected Behavior | Execution Path |
 |---|---|---|
@@ -32,7 +32,7 @@ Quarta fase do [modo chat](../chat-mode/spec.md). Duas mudanças, que dependem d
 | Sexta pergunta com 5 conversas respondendo | Recusa: "Já estou respondendo em 5 conversas. Espere uma terminar." | Local e Rust (`MAX_ANSWERING`) |
 | Uma resposta termina em outra conversa | A conversa ganha a marca de não lida e o aviso "Resposta pronta em …" | Local |
 | Seção "Agentes" → clicar num agente | Uma conversa com esse agente abre na seção Conversas | Local + `assistant_warm` com `agent` |
-| Perguntar numa conversa de agente | O agente responde, confinado | `assistant_ask` com `agent` |
+| Perguntar numa conversa de agente | O agente responde conforme o perfil | `assistant_ask` com `agent` |
 | "Rodar no terminal", numa conversa de agente | O desktop abre o jv_sh com o agente, como hoje | `terminal_open_agent` |
 
 ## Goals and Success Criteria
@@ -62,7 +62,6 @@ Quarta fase do [modo chat](../chat-mode/spec.md). Duas mudanças, que dependem d
 ### Out of Scope
 
 - Fila de perguntas além do limite.
-- Agentes com shell ou acesso fora de `Documentos\JARVIS` no chat ([ADR-0007](../../arch/adr/0007-jarvis-confinado-a-documentos.md): isso é no jv_sh).
 - Usar o `model` e o `tools` do rascunho do agente: o processo usa o modelo das Configurações e as ferramentas do JARVIS.
 - Criar ou editar agentes pelo chat: continua no jv_agent (pedindo ao JARVIS).
 - Agentes do Claude Code que o JARVIS não instalou.
@@ -109,7 +108,7 @@ Quarta fase do [modo chat](../chat-mode/spec.md). Duas mudanças, que dependem d
 | RF-007 | "Limpa a memória" DEVE encerrar todos os processos ociosos e somar a memória devolvida; responde "ocupado" só se nada pôde ser encerrado e algum processo está respondendo. Fechar o app encerra todos. | US1 |
 | RF-008 | A barra lateral DEVE ter a seção "Agentes", com os contatos: os agentes que o JARVIS instalou (`Agentes\.instalados.json`) cujo rascunho `Agentes\<nome>.md` existe e é válido. Cada um mostra o nome e a descrição. Sem nenhum: "Nenhum agente ainda. Peça ao JARVIS para criar um.". | US2 |
 | RF-009 | Clicar num contato DEVE abrir uma conversa com esse agente (a conversa vazia dele, se já houver uma) e ir para a seção Conversas. Uma conversa de agente mostra o nome do agente no cabeçalho ("agente <nome>"), um selo na lista e um avatar diferente do núcleo. | US2 |
-| RF-010 | Numa conversa de agente, quem responde DEVE ser um processo que usa as instruções do agente (o corpo do rascunho) no lugar da persona do JARVIS, com as mesmas travas do JARVIS: mesma pasta, `--restricted`, as mesmas ferramentas, sem shell. | US2 |
+| RF-010 | A conversa do contato usa Soul e Memória, um identificador estável e os recursos locais do provedor escolhido. | US2 |
 | RF-011 | O cabeçalho de uma conversa de agente DEVE ter "Rodar no terminal", que vai para o desktop e abre o jv_sh com `claude --agent <nome>` na pasta do agente, com a última pergunta da conversa como tarefa. | US2 |
 | RF-012 | Um agente que não é mais contato (rascunho apagado ou inválido) DEVE fazer a pergunta falhar com o motivo no balão; a conversa continua na lista. | US2 |
 
@@ -185,7 +184,7 @@ Quarta fase do [modo chat](../chat-mode/spec.md). Duas mudanças, que dependem d
 **Related Story:** US2.
 
 - **Given** o contato "revisor-pr"
-- **When** o usuário clica nele e envia uma pergunta
+- **When** o usuário seleciona o contato em Agentes, clica em Conversar e envia uma pergunta
 - **Then** a conversa mostra "agente revisor-pr", a pergunta é enviada com `agent: "revisor-pr"`, e a seguinte continua na sessão dessa conversa.
 
 **Coverage Status:** coberto — `tests/agent-contacts.spec.ts` — "an installed agent is a contact: its conversation is answered by the agent".
@@ -200,15 +199,15 @@ Quarta fase do [modo chat](../chat-mode/spec.md). Duas mudanças, que dependem d
 
 **Coverage Status:** coberto — `tests/agent-contacts.spec.ts` — "an installed agent is a contact: its conversation is answered by the agent".
 
-### AC-008 — An Agent Is Confined Like JARVIS
+### AC-008 — A Contact Uses Its Runtime Permissions
 
 **Related Story:** US2.
 
 - **Given** um rascunho de agente com `tools: Bash` no cabeçalho
 - **When** a linha de comando do processo dele é montada
-- **Then** ela tem `--restricted`, as ferramentas do JARVIS (sem `Bash`) e as instruções do agente no prompt; um nome inválido ou sem rascunho devolve erro.
+- **Then** o processo recebe as instruções do perfil e habilita ferramentas locais com a política de aprovação do contato. Nomes inválidos ou sem rascunho devolvem erro.
 
-**Coverage Status:** coberto — `src-tauri/src/assistant.rs` — `every_conversation_starts_confined` e `an_agent_answers_with_its_own_prompt`.
+**Coverage Status:** coberto — `jarvis_stays_confined_and_contacts_use_local_tools`, `an_agent_answers_with_its_own_prompt` e `codex_access_uses_an_explicit_environment_for_contacts_only`.
 
 ## Behavior and Flows
 
@@ -237,9 +236,10 @@ Quarta fase do [modo chat](../chat-mode/spec.md). Duas mudanças, que dependem d
   - `startWith(agente)`: a conversa vazia desse agente, ou uma nova com `agent` (RF-009). "Vazia" é sem perguntas, sem sessão e sem resposta em andamento.
   - A conversa ganha o título e sobe na lista quando a pergunta é enviada, não quando a resposta termina: com as respostas em segundo plano, uma primeira resposta longa deixava a conversa como "Nova conversa" até o fim.
 
-### Seção Agentes (`ChatSidebar`, `AgentsList`)
+### Seção Agentes (`ChatView`, `AgentsList`, `AgentProfilePanel`)
 
-- **Behavior:** a terceira seção da barra lateral. Lista os contatos (RF-008), relidos ao abrir. Clicar chama `startWith` e volta para Conversas.
+- **Behavior:** Agentes tem seu próprio diretório e sua própria tela de conversa. Selecionar um contato abre o perfil e Conversar inicia uma conversa dentro de Agentes. O histórico do perfil abre as conversas existentes do contato. Conversas continua acessível pela navegação.
+- **Layout:** a conversa do agente e o campo de mensagem ficam à esquerda, com o painel escuro à direita. O painel tem avatar centralizado, abas de histórico, acesso e identidade, edição de nome, Soul em vermelho e Memória em azul. Em janela estreita, conversa e perfil alternam a área disponível.
 
 ### Conversa de agente (`ChatView`, `ChatThread`)
 
@@ -249,7 +249,7 @@ Quarta fase do [modo chat](../chat-mode/spec.md). Duas mudanças, que dependem d
 
 1. O usuário pede uma pesquisa longa ao JARVIS e abre outra conversa; pergunta algo rápido e recebe a resposta.
 2. O aviso diz que a pesquisa ficou pronta; a conversa dela está marcada.
-3. Na seção Agentes, clica em "revisor-pr" e conversa com ele; para rodá-lo num projeto, usa "Rodar no terminal".
+3. Na seção Agentes, seleciona "revisor-pr" para abrir seu perfil. Usa Conversar para ir ao chat ou "Rodar no terminal" no cabeçalho da conversa para executá-lo num projeto.
 
 ### User Feedback
 
@@ -285,6 +285,7 @@ interface Conversation {
 interface AgentContact {
   name: string;
   description: string;
+  displayName?: string;
 }
 ```
 
@@ -317,7 +318,7 @@ A chave `jarvis.agentContacts` criada pelo esqueleto do CLI não é usada: a fea
 
 ### Related Architecture Decisions
 
-- [ADR-0028 — Um processo do Claude Code por conversa, até cinco respondendo, e agentes confinados no chat](../../arch/adr/0028-processo-claude-code-conversa-ate-cinco.md)
+- [ADR-0028 — Um processo do Claude Code por conversa](../../arch/adr/0028-processo-claude-code-conversa-ate-cinco.md)
 - [ADR-0006](../../arch/adr/0006-jarvis-via-claude-cli.md) e [ADR-0007](../../arch/adr/0007-jarvis-confinado-a-documentos.md), substituídos em parte pelo ADR-0028
 - [ADR-0008 — Servidor MCP HTTP dentro do app](../../arch/adr/0008-mcp-http-in-process.md): um servidor só, para todos os processos
 - [ADR-0009 — Tipos espelhados](../../arch/adr/0009-tipos-espelhados-ts-rust.md)
@@ -494,3 +495,57 @@ Nenhuma.
 
 - [ADR-0028](../../arch/adr/0028-processo-claude-code-conversa-ate-cinco.md); [chat-mode](../chat-mode/spec.md).
 - Template: `.specs/_templates/feature.md`; modelo pronto: [reminders](../reminders/spec.md).
+
+## Profile Panel
+
+- **US3 — Manage Agent Profiles.** A aba Agentes abre uma tela própria com o diretório de contatos. Selecionar um contato abre o painel à direita com avatar Pixelbot animado, nome editável e cartões Soul e Memória. Conversar mostra o chat ao lado do perfil, dentro de Agentes.
+- **RF-012 / AC-009.** O nome de exibição é editável. O identificador original continua vinculando conversas e o subagente do terminal.
+- **RF-013 / AC-010.** As edições salvam documentos Markdown em `Documentos/JARVIS/Agentes/<id>/soul.md` e `memory.md`. Enquanto o Soul não existe, exiba as instruções do rascunho. A memória começa vazia. Os próximos turnos do chat usam o perfil salvo.
+- **RF-014 / AC-011.** Só os agentes válidos da lista têm acesso ao perfil. Erros de gravação mantêm a edição aberta. A edição exige confirmação explícita com Salvar.
+- **Phase 6.** Atualizar a persistência e as instruções do assistente, integrar o painel ao chat e validar edição, recarga e perfis de agentes antigos no Playwright e no Rust.
+
+## Agent Runtime
+
+- **US4 — Work from the Chat.** Os contatos-agentes podem executar comandos, usar a web e acessar arquivos locais com os privilégios do usuário do Windows, sem prompts de aprovação do jvOS. A conversa normal do JARVIS conserva seu confinamento.
+- **RF-015 / AC-012.** Claude Code roda contatos com bypass de aprovações. Codex usa ambiente local e permissões completas para o contato, além da política de aprovação `never`. Cada turno usa o Soul e a Memória do contato.
+- **RF-016 / AC-013.** A conversa mostra as ferramentas e o andamento do agente. Arquivos consultados ou produzidos aparecem no histórico, e um clique pode revelar arquivos locais no Explorador. O agente pode usar a ferramenta de apresentação de arquivos para resultados produzidos por comandos.
+- **Phase 7.** Integrar as políticas dos provedores, os eventos de atividade e os arquivos locais no chat. Verificar a diferença entre o JARVIS e o contato em testes Rust e a apresentação de arquivos no Playwright.
+- **Verification.** O Playwright cobre a edição de nome, Soul e Memória, o SVG animado, a recarga e os cartões de arquivos externos. Os testes Rust comprovam a gravação dos arquivos separados, o uso do perfil no prompt e as políticas dos dois provedores.
+- **Related Architecture Decision.** [ADR-0030](../../arch/adr/0030-perfis-e-acesso-dos-agentes.md)
+
+## Create Contacts
+
+- **US5 / AC-014.** Em Todos os agentes, Novo agente abre um formulário de nome, descrição, Soul e Memória. Nome e Soul são obrigatórios. Salvar cria o perfil e seleciona o novo contato no diretório.
+- **RF-017.** O Rust publica o contato local em `Agentes/<id>/`, com identificador estável, metadados e os arquivos do perfil. Contatos com nomes iguais recebem identificadores distintos. Os contatos locais usam Claude ou Codex no chat. A execução pelo jv_sh continua disponível para os subagentes instalados pelo fluxo existente.
+- **AC-015.** Ao criar um agente, Soul e Memória começam preenchidos com modelos editáveis em pt-BR. O Soul geral orienta o agente a questionar premissas e criar automações. A Memória organiza fatos, preferências e compromissos de longo prazo.
+- **AC-016.** Os cartões de Soul e Memória abrem um editor Markdown com página centralizada, prévia, barra de formatação e salvamento explícito. No formulário de criação ou edição, o editor aplica os textos ao rascunho até salvar o perfil.
+- **AC-017.** O histórico de cada agente fica em Agentes. Chats lista e busca somente conversas do JARVIS e restaura uma conversa do JARVIS ao sair do chat de um agente.
+- **AC-018.** O lápis sobre o avatar abre o formulário de perfil com nome, descrição, avatar DiceBear Pixelbot, Soul e Memória. Soul usa vermelho e um coração pulsante. Memória usa azul-violeta e um cérebro. As ondas e a pulsação respeitam a preferência de movimento reduzido.
+- **AC-019.** Cada perfil tem a aba Ferramentas, com permissões persistentes para navegador e web, leitura e escrita de arquivos, estado do computador, agenda e tarefas, e terminal e aplicativos. Todas começam ligadas.
+- **RF-018.** Claude e Codex aplicam os ajustes no próximo turno. Ao restringir uma categoria, o agente perde acesso ao terminal e ao lançador de aplicativos, que permitem executar outras ações com os privilégios da conta. No modo limitado, a leitura e a escrita usam apenas os Markdowns da pasta do JARVIS.
+- **AC-020.** O diretório mostra as ações Editar e Excluir, nessa ordem. Após confirmação, Excluir retira o contato das conversas de agentes e arquiva o perfil em `Agentes/.excluidos/<id>`.
+- **AC-021.** Configurações é a primeira aba do perfil. O modelo e o nível de raciocínio são configuráveis por agente e provedor e passam a valer no próximo turno. O controle deslizante tem uma posição para o padrão e uma para cada nível oferecido pelo modelo. O histórico continua consultável nessa aba.
+- **AC-022.** Cada contato no diretório exibe 🧠 com o modelo e o nível de raciocínio efetivos do provedor ativo, incluindo os padrões herdados. A marcação se atualiza após salvar as configurações do agente.
+- **AC-023.** Um clique no contato abre o perfil. Um duplo clique inicia a conversa do agente.
+- **AC-024.** As mensagens dos agentes aceitam anexos. Fotos chegam ao modelo como entrada visual. Arquivos entregues pelo agente podem ser salvos localmente, e imagens têm prévia no chat.
+- **AC-025.** Antes da ficha de criação, é possível começar do zero ou usar um dos modelos Automação, Pesquisa e Planejamento. Nos editores de Soul e Memória, Restaurar padrão repõe o texto inicial. No Soul, o dado sorteia entre os três modelos e o Soul geral.
+- **AC-026.** Claude e Codex recebem Soul e Memória atuais em todo turno, inclusive em chats retomados, voz e anexos. Ambos têm a skill integrada [grill-me](https://github.com/mattpocock/skills/blob/main/skills/productivity/grill-me/SKILL.md), adaptada ao jvOS e acionável por `/grill-me`.
+- **AC-027.** O cabeçalho do chat do agente mostra nome, modelo e raciocínio. O histórico é rolável com o compositor fixo. O perfil exibe a descrição abaixo do nome e usa uma cabeça de robô na aba Identidade.
+- **RF-019.** Com a permissão de navegador do agente, `open_url` abre uma janela e `browser_headless` carrega páginas no Edge ou Chrome instalado e devolve HTML renderizado em um perfil isolado. Com terminal habilitado, o agente tem acesso às ferramentas locais para automações interativas em várias etapas.
+- **AC-028.** Cada resposta concluída de um agente termina com uma pergunta de continuação e duas ações rápidas, ligadas à resposta, a uma próxima etapa ou aos arquivos entregues. Se o provedor não enviar sugestões válidas, o chat as monta com um gancho do texto ou do arquivo. Cada ação insere uma pergunta editável no campo de mensagem.
+- **AC-029.** O estado em andamento e a lista de atividades dos agentes exibem um ícone ao lado do nome de cada ferramenta.
+- **AC-030.** A marca de seleção desliza entre Configurações, Acesso e Identidade. Com movimento reduzido, a atualização de posição é imediata.
+- **AC-031.** Ativar modo pet no perfil recolhe o jvOS para o avatar flutuante, centralizado e arrastável. O chat completo e a área de trabalho são desmontados, os modelos locais de voz saem da memória e os processos ociosos do assistente são encerrados. Um duplo clique abre uma conversa rápida com o agente, usando a conversa ativa desse agente, a mais recente ou uma nova.
+- **AC-032.** A conversa rápida mostra a última pergunta, a resposta em balões e o andamento das ferramentas. O provedor recebe a preferência por respostas curtas apenas nos turnos enviados pelo pet. O botão de resposta completa restaura a janela e abre a mesma conversa com o texto integral e seus arquivos.
+- **AC-033.** O clique direito na bolha oferece Conversa rápida, Abrir chat no JARVIS, Alterar modelo e Fechar modo pet. A troca de modelo usa as mesmas configurações por agente. Fechar retira a bolha da tela e minimiza o JARVIS.
+- **AC-034.** As reticências do avatar na criação e edição oferecem uma foto local e um link HTTPS direto para GIF. O agente usa o mesmo avatar no diretório, perfil, chat e pet. Selecionar um Pixelbot restaura o desenho animado da biblioteca.
+- **RF-020.** O app desktop baixa e compacta o GIF antes de salvar o perfil. A cópia tem até 160 pixels no maior lado e conserva os quadros e seus intervalos. O usuário pode colar o link e clicar diretamente em Salvar.
+- **AC-035.** A janela do pet muda de forma ao abrir ou recolher a conversa, respeitando a preferência de movimento reduzido. Ao recolher, o avatar volta à posição anterior, ajustada caso a conversa tenha sido arrastada.
+- **AC-036.** Enquanto o avatar está recolhido, um indicador no canto superior direito mostra a atividade do agente. Um balão acima do avatar apresenta o andamento e a resposta recente, com acesso à conversa rápida ou à entrega completa. No Windows, o espaço ao redor do avatar e do balão continua clicável no desktop.
+- **AC-037.** A ponta do balão aponta para o avatar. O modo pet toca um aviso curto quando chega uma resposta concluída, inclusive quando o agente entrega apenas arquivos.
+- **AC-038.** O menu de comandos do chat do agente e do modo pet sugere `/notas` ao digitar uma barra. Clicar na opção ou selecionar com Tab ou Enter insere o comando. Ao enviar, o Markdown seguinte é gravado em `Notas/.inbox` com a escrita de arquivos habilitada. O título entre `< >` dá nome ao arquivo. Quando o título é omitido, o nome vem das primeiras palavras do conteúdo. Nomes repetidos ganham um sufixo numérico. O arquivo aparece na conversa e no explorador de Notas.
+- **AC-039.** O avatar recolhido do pet mede 100 px. A ponta do balão continua alinhada ao avatar.
+- **AC-040.** O painel de perfil pode ser recolhido e reaberto na mesma subaba.
+- **AC-041.** A skill grill-me vem ligada por agente e pode ser desligada em Ferramentas sem alterar outras permissões. A skill fica desativada no modo pet e na visão de Notas.
+- **AC-042.** Enviar `/clear` no chat de um agente ou no modo pet limpa o histórico e desvincula a sessão do provedor, mantendo a mesma conversa aberta. As outras conversas continuam disponíveis.
+- **Verification.** Playwright cobre criação, edição, conversa e recarga. Rust cobre identificação, persistência, leitura no prompt e convivência com agentes instalados.

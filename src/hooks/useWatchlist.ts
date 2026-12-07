@@ -46,7 +46,7 @@ export const crossed = (alert: PriceAlert, quote: Quote) =>
  * The stocks and FIIs the user follows (the Ações widget) and their price alerts, kept in
  * localStorage. Quotes refresh every minute with the widget open; closed, only while an alert waits.
  */
-export function useWatchlist({ active, onAlert }: { active: boolean; onAlert: (alert: PriceAlert, quote: Quote) => void }) {
+export function useWatchlist({ active, onAlert }: { active: boolean; onAlert?: (alert: PriceAlert, quote: Quote) => void }) {
   const [state, setState] = useStoredState<WatchState>(WATCH_KEY, { symbols: [], alerts: [] }, parseWatch, 0);
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   const [updated, setUpdated] = useState<number | null>(null);
@@ -68,9 +68,9 @@ export function useWatchlist({ active, onAlert }: { active: boolean; onAlert: (a
           const quote = found.find((item) => item.symbol === alert.symbol);
           return quote && crossed(alert, quote) ? [{ alert, quote }] : [];
         });
-        if (due.length) {
+        if (due.length && latest.current.onAlert) {
           setState((current) => ({ ...current, alerts: current.alerts.filter((alert) => !due.some((item) => item.alert.id === alert.id)) }));
-          due.forEach(({ alert, quote }) => latest.current.onAlert(alert, quote));
+          due.forEach(({ alert, quote }) => latest.current.onAlert?.(alert, quote));
         }
         return found;
       } catch (failure) {
@@ -82,7 +82,7 @@ export function useWatchlist({ active, onAlert }: { active: boolean; onAlert: (a
   );
 
   const watched = state.symbols.join(" ");
-  const waiting = state.alerts.length > 0;
+  const waiting = !!onAlert && state.alerts.length > 0;
   useEffect(() => {
     if (!watched || (!active && !waiting)) return;
     const symbols = watched.split(" ");

@@ -26,13 +26,14 @@ function parseReminders(raw: unknown): Reminder[] | null {
  * JARVIS's reminders ("me lembra de beber água em 20 minutos"), kept in localStorage so they
  * survive a restart: one that came due while JARVIS was closed goes off when it opens.
  */
-export function useReminders(onDue: (reminder: Reminder) => void) {
+export function useReminders(onDue?: (reminder: Reminder) => void) {
   const [reminders, setReminders] = useStoredState<Reminder[]>(REMINDERS_KEY, [], parseReminders, 0);
   const latest = useRef(onDue);
   latest.current = onDue;
+  const notify = !!onDue;
 
   useEffect(() => {
-    if (!reminders.length) return;
+    if (!notify || !reminders.length) return;
     const next = Math.min(...reminders.map((reminder) => reminder.due));
     const timer = window.setTimeout(
       () => {
@@ -40,12 +41,12 @@ export function useReminders(onDue: (reminder: Reminder) => void) {
         const due = reminders.filter((reminder) => reminder.due <= now);
         if (!due.length) return;
         setReminders((current) => current.filter((reminder) => !due.some((item) => item.id === reminder.id)));
-        due.forEach((reminder) => latest.current(reminder));
+        due.forEach((reminder) => latest.current?.(reminder));
       },
       Math.min(MAX_DELAY, Math.max(0, next - Date.now())),
     );
     return () => window.clearTimeout(timer);
-  }, [reminders, setReminders]);
+  }, [notify, reminders, setReminders]);
 
   /** Sets one `minutes` from now; returns it (null when out of range). */
   const add = useCallback(

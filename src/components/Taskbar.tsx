@@ -1,8 +1,6 @@
 import type { ReactNode } from "react";
 import { motion } from "motion/react";
-import { BatteryCharging, BatteryMedium, BatteryWarning, Gauge, MessagesSquare, Mic, MicOff, Monitor, Plug, Search, Settings, Timer } from "lucide-react";
-import { isPlugged, LOW_BATTERY, useBattery } from "../hooks/useBattery";
-import { useMinuteClock } from "../hooks/useMinuteClock";
+import { Gauge, MessagesSquare, Mic, MicOff, Monitor, Search, Settings, Timer } from "lucide-react";
 import type { DesktopWindow } from "../hooks/useDesktop";
 import type { MusicPlayer } from "../hooks/useMusicPlayer";
 import { PHASE_LABEL, usePomodoroRemaining, type Pomodoro } from "../hooks/usePomodoro";
@@ -10,9 +8,6 @@ import { WINDOW_SPECS, type WindowKind } from "../lib/desktop";
 import type { TaskbarModules } from "../lib/taskbar";
 import { formatRemaining } from "./desktop/widgets/Pomodoro";
 import type { VoiceIndicator } from "./QuickDock";
-
-const TIME = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
-const DATE = new Intl.DateTimeFormat("pt-BR", { weekday: "short", day: "2-digit", month: "short" });
 
 interface TaskbarProps {
   windows: DesktopWindow[];
@@ -32,16 +27,14 @@ interface TaskbarProps {
   /** The chat is on screen instead of the desktop; the button next to the search switches. */
   chat: boolean;
   onMode: () => void;
-  /** The app window is hidden: the clock stops ticking. */
-  paused: boolean;
   /** Which modules to show (Advanced menu → Barra superior). */
   modules: TaskbarModules;
 }
 
 /**
  * Waybar-style bar along the top, kept minimal: search, the open windows and the microphone on
- * the left, the focused window in the middle, what is going on (timer, music, battery) and the
- * time on the right; details live in the tooltips. Its empty parts drag the frameless window.
+ * the left, the focused window in the middle, and active modules on the right.
+ * Its empty parts drag the frameless window.
  */
 export function Taskbar({
   windows,
@@ -58,11 +51,8 @@ export function Taskbar({
   onSettings,
   chat,
   onMode,
-  paused,
   modules,
 }: TaskbarProps) {
-  const now = useMinuteClock(paused);
-  const battery = useBattery();
   const title = focused ? WINDOW_SPECS[focused].title : null;
   const pomodoroActive = pomodoro.running || pomodoro.remaining !== pomodoro.durations[pomodoro.phase] * 60_000;
 
@@ -135,17 +125,10 @@ export function Taskbar({
             </span>
           </Module>
         )}
-        {modules.battery && battery.kind === "ready" && <BatteryModule battery={battery} onClick={() => onWindow("battery")} />}
         {modules.quality && (
           <Module label="Qualidade gráfica (Ctrl+Shift+Q)" onClick={onQuality}>
             <Gauge size={12} strokeWidth={1.8} aria-hidden />
             <span className="uppercase">{quality}</span>
-          </Module>
-        )}
-        {(modules.date || modules.clock) && (
-          <Module label="Data e hora" onClick={() => onWindow("clock")} tone="light">
-            {modules.date && <span className="text-hud-text/60">{DATE.format(now).replace(/\./g, "")}</span>}
-            {modules.clock && <span className="tabular-nums">{TIME.format(now)}</span>}
           </Module>
         )}
         <BarButton label="Configurações" onClick={onSettings}>
@@ -167,19 +150,6 @@ function PomodoroModule({ pomodoro, onClick }: { pomodoro: Pomodoro; onClick: ()
   );
 }
 
-function BatteryModule({ battery, onClick }: { battery: Extract<ReturnType<typeof useBattery>, { kind: "ready" }>; onClick: () => void }) {
-  const percent = Math.round(battery.level * 100);
-  const plugged = isPlugged(battery);
-  const low = !battery.charging && battery.level <= LOW_BATTERY;
-  const Icon = plugged ? Plug : battery.charging ? BatteryCharging : low ? BatteryWarning : BatteryMedium;
-  return (
-    <Module label={`Bateria ${percent}%`} onClick={onClick} tone={low ? "alert" : "normal"}>
-      <Icon size={12} strokeWidth={1.8} aria-hidden />
-      <span className="tabular-nums">{percent}%</span>
-    </Module>
-  );
-}
-
 /** A status module: icon and text, clickable. */
 function Module({
   label,
@@ -192,10 +162,10 @@ function Module({
   /** Tooltip, when it says more than the label. */
   title?: string;
   onClick: () => void;
-  tone?: "normal" | "light" | "dim" | "alert";
+  tone?: "normal" | "light" | "dim";
   children: ReactNode;
 }) {
-  const color = tone === "light" ? "text-hud-light" : tone === "dim" ? "text-hud-text/55" : tone === "alert" ? "text-hud-alert" : "";
+  const color = tone === "light" ? "text-hud-light" : tone === "dim" ? "text-hud-text/55" : "";
   return (
     <button
       type="button"

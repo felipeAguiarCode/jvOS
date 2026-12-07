@@ -24,6 +24,7 @@ export const activeConversation = (page: Page) =>
       id: string;
       title: string;
       sessionId: string | null;
+      codexThreadId?: string;
       items: { question: string; answer: string; steps?: string[]; files?: string[]; error?: string; cancelled?: boolean }[];
     } | null;
   });

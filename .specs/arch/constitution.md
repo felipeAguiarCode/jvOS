@@ -74,7 +74,7 @@ Nenhuma entrada vinda de voz, do JARVIS ou da UI vira linha de comando arbitrár
 - o servidor MCP aceita só `127.0.0.1`, exige token bearer e recusa `Origin`;
 - caminhos de workspace e de git são validados;
 - o terminal abre só perfis conhecidos;
-- agentes rodam só via `claude --agent`.
+- contatos-agentes usam os privilégios da conta Windows no chat. A execução pelo terminal usa `claude --agent`.
 
 Ver [ADR-0007](adr/0007-jarvis-confinado-a-documentos.md), [ADR-0008](adr/0008-mcp-http-in-process.md) e [security.md](security.md).
 

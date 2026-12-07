@@ -2,6 +2,8 @@
 
 As linguagens, os frameworks, o toolchain e as versões com que o jvOS é construído, testado e empacotado.
 
+Os avatares de agente usam [DiceBear Pixelbot](../vendor/dicebear/spec.md) renderizado no cliente.
+
 | | |
 |---|---|
 | **ID** | `foundation/stack` |

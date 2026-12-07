@@ -125,7 +125,7 @@ test("the notes are listed as a tree, by name, and searched by title and text", 
   await expect(items(page)).toHaveCount(4);
 
   // The section is remembered; the conversations are one click away.
-  await page.getByRole("tab", { name: "Conversas" }).click();
+  await page.getByRole("tab", { name: "Chats" }).click();
   await expect(page.getByRole("textbox", { name: "Mensagem para o JARVIS" })).toBeVisible();
   await expect(page.getByTestId("notes-panel")).toHaveCount(0);
   await page.getByRole("tab", { name: "Notas" }).click();
@@ -145,6 +145,8 @@ test("a note opens, is edited and saves itself; the preview renders it", async (
   await start(page);
   await item(page, "Ideias").getByRole("button").click();
   await expect(titleField(page)).toHaveValue("Ideias");
+  await expect(page.getByRole("button", { name: "Escrever", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Dividir", exact: true }).click();
   await expect(editor(page)).toContainText("projeto Órion");
 
   // Typed, then left alone: it is on disk a moment later.
@@ -218,6 +220,33 @@ test("notes are created, renamed by their title and deleted to the Recycle Bin",
   await expect(item(page, "Plano fase 2")).toHaveCount(0);
   expect(await page.evaluate(() => window.__JARVIS_FS_FAKE__!.log.trash)).toEqual([`${FOLDER}\\Plano fase 2.md`]);
   await expect(titleField(page)).not.toHaveValue("Plano fase 2");
+});
+
+test("the last action in the note context menu asks before sending the note to the Recycle Bin", async ({ page }) => {
+  await start(page);
+  const idea = item(page, "Ideias");
+  const row = idea.getByRole("button");
+  await row.click();
+  await expect(titleField(page)).toHaveValue("Ideias");
+  const menu = page.getByRole("menu", { name: "Ações da nota" });
+  const dialog = page.getByRole("dialog", { name: "Excluir “Ideias”?" });
+  const requestDelete = async () => {
+    await row.click({ button: "right" });
+    const action = menu.getByRole("menuitem").last();
+    await expect(action).toHaveText("Excluir nota");
+    await action.click();
+    await expect(dialog).toBeVisible();
+  };
+
+  await requestDelete();
+  await dialog.getByRole("button", { name: "Cancelar" }).click();
+  await expect(idea).toBeVisible();
+  expect(await onDisk(page, "Ideias.md")).toBe(FILES["Ideias.md"]);
+  await requestDelete();
+  await dialog.getByRole("button", { name: "Excluir nota" }).click();
+  await expect(idea).toHaveCount(0);
+  await expect(titleField(page)).not.toHaveValue("Ideias");
+  expect(await page.evaluate(() => window.__JARVIS_FS_FAKE__!.log.trash)).toEqual([`${FOLDER}\\Ideias.md`]);
 });
 
 test("what JARVIS writes shows up at once; an edit in progress is never overwritten", async ({ page }) => {
@@ -334,7 +363,7 @@ test("folders fold, are made, renamed and deleted; a right click shows a note in
   // A right click on a note: Esc closes the menu, the item shows the file in the system's explorer.
   await item(page, "velha").click({ button: "right" });
   const noteMenu = page.getByRole("menu", { name: "Ações da nota" });
-  await expect(noteMenu.getByRole("menuitem")).toHaveText(["Renomear", "Abrir no Explorer"]);
+  await expect(noteMenu.getByRole("menuitem")).toHaveText(["Renomear", "Abrir no Explorer", "Excluir nota"]);
   await page.keyboard.press("Escape");
   await expect(noteMenu).toHaveCount(0);
   expect((await log()).revealed).toEqual([]);
@@ -407,7 +436,7 @@ test("folders fold, are made, renamed and deleted; a right click shows a note in
 
 test("a right click on an answer saves it as a new note or adds it to one", async ({ page }) => {
   await start(page);
-  await page.getByRole("tab", { name: "Conversas" }).click();
+  await page.getByRole("tab", { name: "Chats" }).click();
   const field = page.getByRole("textbox", { name: "Mensagem para o JARVIS" });
   await field.fill("O que é RAG?");
   await field.press("Enter");
@@ -453,6 +482,46 @@ test("a right click on an answer saves it as a new note or adds it to one", asyn
   // They are notes like any other.
   await page.getByRole("tab", { name: "Notas" }).click();
   await expect(item(page, "O que é RAG 2")).toHaveCount(1);
+});
+
+test("closing the note tab saves the draft and leaves the editor empty", async ({ page }) => {
+  await start(page);
+  await item(page, "Ideias").getByRole("button").click();
+  await expect(editor(page)).toContainText("Ideias soltas");
+  await editor(page).fill("Esta nota fica no disco.");
+  await page.getByRole("button", { name: "Fechar nota" }).click();
+  await expect(titleField(page)).toHaveCount(0);
+  await expect(page.getByText("Escolha uma nota ou crie uma nova")).toBeVisible();
+  await expect.poll(() => onDisk(page, "Ideias.md")).toBe("Esta nota fica no disco.");
+  await item(page, "Ideias").getByRole("button").click();
+  await expect(editor(page)).toContainText("Esta nota fica no disco.");
+});
+
+test("folders and subfolders can be created and moved with their notes", async ({ page }) => {
+  await start(page, { files: { ...FILES, "Arquivo/2025/registro.md": "registro do ano", "Projetos/plano.md": "plano" } });
+  await folder(page, "Projetos").getByRole("button").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Nova pasta aqui" }).click();
+  const input = page.getByRole("textbox", { name: "Nome da pasta" });
+  await input.fill("Revisões");
+  await input.press("Enter");
+  await expect(folder(page, "Revisões")).toHaveAttribute("data-path", "Projetos/Revisões");
+  await item(page, "registro").getByRole("button").click();
+  const carry = async (from: ReturnType<typeof folder>, to: ReturnType<typeof folder>) => {
+    const a = (await from.boundingBox())!;
+    const b = (await to.boundingBox())!;
+    await page.mouse.move(a.x + 50, a.y + a.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + 50, b.y + b.height / 2, { steps: 8 });
+    await page.mouse.up();
+  };
+  await carry(folder(page, "Arquivo"), folder(page, "2025"));
+  await expect(folder(page, "2025")).toHaveAttribute("data-path", "Arquivo/2025");
+  await expect(editor(page)).toContainText("registro do ano");
+  await editor(page).fill("registro revisado");
+  await carry(folder(page, "2025"), folder(page, "Revisões"));
+  await expect(folder(page, "2025")).toHaveAttribute("data-path", "Projetos/Revisões/2025");
+  await expect.poll(() => onDisk(page, "Projetos\\Revisões\\2025\\registro.md")).toBe("registro revisado");
+  await expect(item(page, "registro")).toHaveAttribute("data-active", "true");
 });
 
 test("a note is dragged to another folder, and renamed where it is", async ({ page }) => {

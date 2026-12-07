@@ -1,4 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { AGENT_NOTES_DIRECTORY, agentNoteBody, splitAgentNote } from "./agentCommands";
+import { parseAgentFollowUp, type AgentFollowUp } from "./agentFollowUps";
+import type { Provider } from "./assistantChoice";
 
 /** Mirrors `AssistantEvent` in `src-tauri/src/assistant.rs`. */
 export type AssistantEvent =
@@ -31,6 +34,9 @@ export interface AskPlace {
   conversationId: string;
   /** The agent that answers there, with JARVIS's confinement (absent: JARVIS). */
   agent?: string;
+  attachments?: string[];
+  compact?: boolean;
+  notesMode?: boolean;
 }
 
 /** How many conversations can be answered at once. Mirrors `MAX_ANSWERING` in src-tauri/src/assistant.rs. */
@@ -49,7 +55,7 @@ export interface AssistantBackend {
   /** The conversation forgets its session: its next question starts a new one. */
   reset: (conversationId: string) => Promise<void>;
   /** A deleted conversation: Claude Code's transcript of that session goes to the Recycle Bin. */
-  forget: (sessionId: string) => Promise<void>;
+  forget: (sessionId: string, provider: Provider) => Promise<void>;
 }
 
 interface FakeAssistantOptions {
@@ -65,6 +71,8 @@ interface FakeAssistantOptions {
   sources?: string[];
   /** The agents installed, as the chat's contacts (src/lib/agentContacts.ts). */
   agents?: { name: string; description: string }[];
+  attachmentPaths?: string[];
+  attachmentPreviews?: Record<string, string>;
 }
 
 declare global {
@@ -72,31 +80,61 @@ declare global {
     /** Development-only: a scripted JARVIS for the browser tests (true, or options). */
     __JARVIS_ASSISTANT__?: boolean | FakeAssistantOptions;
     /** …and what it was asked to do, for the tests to check. */
-    __JARVIS_ASSISTANT_LOG__?: { asks: { text: string; sessionId: string | null; agent?: string }[]; warms: number; cancels: number; resets: number; forgets: string[] };
+    __JARVIS_ASSISTANT_LOG__?: { asks: ({ text: string; sessionId: string | null } & Omit<AskPlace, "conversationId">)[]; warms: number; cancels: number; resets: number; forgets: string[] };
   }
 }
 
 const tauriBackend: AssistantBackend = {
-  async ask(text, sessionId, onEvent, { conversationId, agent }) {
+  async ask(text, sessionId, onEvent, { conversationId, agent, attachments, compact, notesMode }) {
     const channel = new Channel<AssistantEvent>();
     channel.onmessage = onEvent;
-    await invoke("assistant_ask", { text, sessionId, conversationId, agent: agent ?? null, onEvent: channel });
+    await invoke("assistant_ask", { text, sessionId, conversationId, agent: agent ?? null, attachments, compact, notesMode, onEvent: channel });
   },
-  warm: (sessionId, { conversationId, agent }) => invoke("assistant_warm", { sessionId, conversationId, agent: agent ?? null }),
+  warm: (sessionId, { conversationId, agent, notesMode }) => invoke("assistant_warm", { sessionId, conversationId, agent: agent ?? null, notesMode }),
   cancel: (conversationId) => invoke("assistant_cancel", { conversationId }),
   reset: (conversationId) => invoke("assistant_reset", { conversationId }),
-  forget: async (sessionId) => void (await invoke<boolean>("assistant_forget", { sessionId })),
+  forget: async (sessionId, provider) => void (await invoke<boolean>("assistant_forget", { sessionId, provider })),
 };
 
 const FAKE_REPLY = "Às suas ordens. Esta é uma resposta de teste do JARVIS, entregue palavra por palavra. Algo mais?";
+
+async function fakeAgentNote(name: string, body: string, attachments: string[] | undefined, onEvent: (event: AssistantEvent) => void) {
+  const { loadAgentTools } = await import("./agentContacts");
+  if (!(await loadAgentTools(name)).writeFiles) throw new Error("Ative a escrita de arquivos nas ferramentas deste agente para usar /notas.");
+  if (attachments?.length) throw new Error("Envie o conteúdo Markdown sem anexos ao usar /notas.");
+  const { title, markdown } = splitAgentNote(body);
+  if (!markdown.trim()) throw new Error("Escreva o conteúdo da nota depois de /notas.");
+  const [{ loadWorkspaceBackend }, { noteFileName }] = await Promise.all([import("./workspace"), import("./notesArea")]);
+  const backend = await loadWorkspaceBackend();
+  if (!backend) throw new Error("Disponível no app desktop");
+  const { root } = await backend.open(FAKE_FOLDER.notes);
+  try {
+    if (!(await backend.list(root, "")).entries.some((entry) => entry.name === AGENT_NOTES_DIRECTORY)) {
+      await backend.create(root, AGENT_NOTES_DIRECTORY, true);
+    }
+    const stem = noteFileName(title)?.replace(/^\.+/, "").trimStart() || "Nota do agente";
+    const files = new Set((await backend.list(root, AGENT_NOTES_DIRECTORY)).entries.map((entry) => entry.name.toLowerCase()));
+    let name = `${stem}.md`;
+    for (let index = 2; files.has(name.toLowerCase()); index++) name = `${stem} (${index}).md`;
+    const relative = `${AGENT_NOTES_DIRECTORY}/${name}`;
+    await backend.create(root, relative, false);
+    await backend.write(root, relative, markdown, "utf8", "lf", null);
+    onEvent({ event: "file", path: `${root}\\${AGENT_NOTES_DIRECTORY}\\${name}`, content: null, done: true });
+    onEvent({ event: "done", text: `Nota salva em **Notas › ${AGENT_NOTES_DIRECTORY}**.`, error: null, cancelled: false });
+  } finally {
+    await backend.close(root).catch(() => undefined);
+  }
+}
 
 function fakeBackend(): AssistantBackend {
   const log = (window.__JARVIS_ASSISTANT_LOG__ ??= { asks: [], warms: 0, cancels: 0, resets: 0, forgets: [] });
   /** By conversation: how its answer in progress ends. */
   const answers = new Map<string, (cancelled: boolean) => void>();
   return {
-    async ask(text, sessionId, onEvent, { conversationId, agent }) {
-      log.asks.push({ text, sessionId, ...(agent ? { agent } : {}) });
+    async ask(text, sessionId, onEvent, { conversationId, agent, attachments, compact }) {
+      const note = agentNoteBody(text);
+      if (agent && note !== undefined) return fakeAgentNote(agent, note, attachments, onEvent);
+      log.asks.push({ text, sessionId, ...(agent ? { agent } : {}), ...(attachments?.length ? { attachments } : {}), ...(compact ? { compact } : {}) });
       if (answers.has(conversationId)) throw new Error("Ainda estou respondendo.");
       if (answers.size >= MAX_ANSWERING) throw new Error(TOO_MANY);
       const options = typeof window.__JARVIS_ASSISTANT__ === "object" ? window.__JARVIS_ASSISTANT__ : {};
@@ -158,12 +196,14 @@ export interface ConversationEntry {
   at: number;
   question: string;
   answer: string;
+  followUp?: AgentFollowUp;
   error?: string;
   cancelled?: boolean;
   /** The tools the agent used, in order ("WebSearch", "Write"). */
   steps?: string[];
   /** The files it wrote (absolute paths). */
   files?: string[];
+  attachments?: string[];
   /** The files it read to answer (absolute paths): the notes it consulted. */
   sources?: string[];
 }
@@ -194,19 +234,22 @@ const strings = (raw: unknown) => (Array.isArray(raw) ? raw.filter((item): item 
 
 function parseItem(raw: unknown): HistoryItem | null {
   if (!raw || typeof raw !== "object") return null;
-  const { id, at, question, answer, error, cancelled, newConversation, steps, files, sources } = raw as Record<string, unknown>;
+  const { id, at, question, answer, error, cancelled, newConversation, steps, files, sources, attachments, followUp } = raw as Record<string, unknown>;
   if (typeof id !== "number" || typeof at !== "number") return null;
   if (newConversation === true) return { id, at, newConversation };
   if (typeof question !== "string" || typeof answer !== "string") return null;
+  const next = parseAgentFollowUp(followUp);
   return {
     id,
     at,
     question,
     answer,
+    ...(next && { followUp: next }),
     ...(typeof error === "string" && { error }),
     ...(cancelled === true && { cancelled }),
     ...(strings(steps).length > 0 && { steps: strings(steps) }),
     ...(strings(files).length > 0 && { files: strings(files) }),
+    ...(strings(attachments).length > 0 && { attachments: strings(attachments) }),
     ...(strings(sources).length > 0 && { sources: strings(sources) }),
   };
 }
@@ -233,6 +276,7 @@ export interface Conversation {
   renamed?: boolean;
   /** Claude Code's session, to continue it (null: none yet, or lost). */
   sessionId: string | null;
+  codexThreadId?: string;
   createdAt: number;
   /** The last question, or when it was made: the list's order. */
   updatedAt: number;
@@ -310,7 +354,7 @@ export function migrateMemory(memory: AssistantMemory | null, now = Date.now()):
 
 function parseConversation(raw: unknown): Conversation | null {
   if (!raw || typeof raw !== "object") return null;
-  const { id, title, renamed, sessionId, createdAt, updatedAt, items, agent, unread } = raw as Record<string, unknown>;
+  const { id, title, renamed, sessionId, codexThreadId, createdAt, updatedAt, items, agent, unread } = raw as Record<string, unknown>;
   if (typeof id !== "string" || !id) return null;
   const entries = Array.isArray(items)
     ? items
@@ -324,6 +368,7 @@ function parseConversation(raw: unknown): Conversation | null {
     title: typeof title === "string" && title.trim() ? title.trim() : entries[0] ? conversationTitle(entries[0].question) : NEW_TITLE,
     ...(renamed === true && { renamed }),
     sessionId: typeof sessionId === "string" && sessionId ? sessionId : null,
+    ...(typeof codexThreadId === "string" && codexThreadId ? { codexThreadId } : {}),
     createdAt: created,
     updatedAt: typeof updatedAt === "number" ? updatedAt : (entries[entries.length - 1]?.at ?? created),
     items: entries,
@@ -346,11 +391,18 @@ export function parseConversations(raw: unknown): ConversationStore | null {
 }
 
 /** What a tool in use means for the user ("WebSearch" → "Pesquisando na web"). */
-export function describeTool(name: string) {
+export function describeTool(name: string, forAgent = false) {
+  if (name.startsWith("activity:")) return name.slice("activity:".length);
   if (name === "WebSearch") return "Pesquisando na web";
   if (name === "WebFetch") return "Lendo uma página";
-  if (name === "Write" || name === "Edit") return "Escrevendo";
-  if (name === "Read" || name === "Glob" || name === "Grep") return "Lendo suas notas";
+  if (name === "Write" || name === "Edit" || name === "MultiEdit" || name === "NotebookEdit") return forAgent ? "Editando arquivos" : "Escrevendo";
+  if (name === "Read" || name === "Glob" || name === "Grep") return forAgent ? "Consultando arquivos" : "Lendo suas notas";
+  if (name === "Bash" || name === "PowerShell") return "Executando comando";
+  if (name === "mcp__jarvis__open_url") return "Abrindo no navegador";
+  if (name === "mcp__jarvis__browser_headless") return "Consultando página em modo headless";
+  if (name === "mcp__jarvis__jarvis_list_markdown" || name === "mcp__jarvis__jarvis_read_markdown") return forAgent ? "Consultando arquivos" : "Lendo suas notas";
+  if (name === "mcp__jarvis__jarvis_write_markdown") return forAgent ? "Editando arquivos" : "Escrevendo";
+  if (name === "mcp__jarvis__show_file") return "Mostrando arquivo";
   if (name === "mcp__jarvis__agent_review") return "Preparando o agente";
   if (name === "mcp__jarvis__agent_run") return "Rodando o agente";
   if (name === "mcp__jarvis__system_status") return "Verificando o sistema";

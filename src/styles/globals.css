@@ -48,6 +48,32 @@ canvas {
   outline: none;
 }
 
+@keyframes pet-chat-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.pet-bubble-tail {
+  position: absolute;
+  top: calc(100% - 1px);
+  width: 20px;
+  height: 10px;
+  background-color: inherit;
+  pointer-events: none;
+  /* This outline also defines the visible region of the floating window on Windows. */
+  clip-path: polygon(0 0, 20px 0, 19px 2px, 17px 5px, 14px 8px, 11px 10px, 12px 7px, 12px 5px, 10px 3px, 7px 2px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pet-chat-appear {
+    animation: pet-chat-appear 160ms ease-out both;
+  }
+
+  .desktop-from-pet {
+    animation: pet-chat-appear 200ms ease-out both;
+  }
+}
+
 /*
  * The chat mode's look: a messenger (the reference is .inspo/chat.png), not the holographic
  * desktop. Inside it the HUD tokens take the messenger's palette, so every component of the
@@ -67,6 +93,116 @@ canvas {
   --color-hud-alert: #ec6a6a;
   --color-hud-amber: #e8b45a;
   color-scheme: dark;
+}
+
+.agent-skin {
+  --color-hud-void: #111113;
+  --color-hud-panel: #202023;
+  --color-hud-line: #38383d;
+  --color-hud-text: #ededf1;
+  --color-hud-light: #f7f7fc;
+  --color-hud-cyan: #65b4ff;
+  --color-chat-active: #203952;
+  --color-chat-theirs: #2b2b30;
+  --color-chat-mine: #0961c6;
+  --color-chat-field: #252529;
+}
+
+.agent-skin .chat-composer {
+  border-radius: 1.75rem;
+}
+
+.agent-document-card-soul {
+  background: linear-gradient(145deg, #9b092e 0%, #c61441 40%, #f32955 100%);
+  --agent-wave: #ffb4a9;
+}
+
+.agent-document-card-memory {
+  background: linear-gradient(145deg, #2d2197 0%, #383ac0 42%, #4168f4 100%);
+  --agent-wave: #a7c7ff;
+}
+
+.agent-document-card::before,
+.agent-document-card::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 44% -55% -54% -36%;
+  border-radius: 42%;
+  background: linear-gradient(170deg, var(--agent-wave), transparent 73%);
+  opacity: 0.2;
+  transform: translateX(-8%) rotate(-16deg);
+  pointer-events: none;
+}
+
+.agent-document-card::after {
+  opacity: 0.16;
+  transform: translate(9%, 11%) rotate(17deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .agent-document-card::before {
+    animation: agent-document-wave 9s ease-in-out infinite alternate;
+  }
+
+  .agent-document-card::after {
+    animation: agent-document-wave 12s ease-in-out infinite alternate-reverse;
+  }
+
+  .agent-document-heart {
+    animation: agent-document-heartbeat 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes agent-document-wave {
+  to { transform: translate(15%, 3%) rotate(5deg); }
+}
+
+@keyframes agent-document-heartbeat {
+  0%, 32%, 100% { transform: scale(1); }
+  10% { transform: scale(1.16); }
+  22% { transform: scale(1.08); }
+}
+
+.agent-document-source {
+  --color-hud-cyan: #adc1d1;
+}
+
+.agent-document-source .cm-gutters {
+  display: none;
+}
+
+.agent-document-source .cm-scroller {
+  font-family: var(--font-hud);
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.agent-document-source .cm-content {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 48rem;
+  margin-inline: auto;
+  padding: clamp(2.5rem, 5vw, 3.5rem) clamp(1.5rem, 4vw, 2.5rem);
+}
+
+.agent-document-source .cm-line {
+  padding-inline: 0;
+}
+
+.agent-document-page h1 {
+  font-size: 1.75rem;
+  line-height: 1.25;
+}
+
+.notes-graph-stage {
+  --color-graph-note: #69daec;
+  --color-graph-missing: #8191b7;
+  --color-graph-recalled: #bb9afb;
+  --color-graph-link: #86aef1;
+  background:
+    radial-gradient(circle, #a5c0ef18 0.6px, transparent 0.9px) center / 24px 24px,
+    radial-gradient(ellipse at 48% 44%, #182c47 0%, #101b2c 51%, #0a111e 96%);
 }
 
 /* The chat's search fields: a pill, as in a messenger. */

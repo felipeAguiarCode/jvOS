@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import type { EditorView } from "@codemirror/view";
-import { Trash2 } from "lucide-react";
+import { Trash2, X } from "lucide-react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { NoteDocument, Notes } from "../../hooks/useNotes";
@@ -32,9 +32,11 @@ interface Editing {
 
 interface NotesPanelProps {
   notes: Notes;
+  beforeMoveRef?: RefObject<((from: string) => Promise<void>) | null>;
   /** The note to show (null: none). */
   path: string | null;
   onPath: (path: string | null) => void;
+  onClose: () => void;
   view: NoteView;
   onView: (view: NoteView) => void;
   /** A note just made: its title takes the focus, selected, to be named. */
@@ -53,7 +55,7 @@ interface NotesPanelProps {
  * rendered note. It saves itself a moment after the last key and before anything else takes its
  * place; a file changed on disk meanwhile is never written over without asking.
  */
-export function NotesPanel({ notes, path, onPath, view, onView, naming, onNamed, graph, onLink, onTag }: NotesPanelProps) {
+export function NotesPanel({ notes, beforeMoveRef, path, onPath, onClose, view, onView, naming, onNamed, graph, onLink, onTag }: NotesPanelProps) {
   const [text, setText] = useState("");
   const [loaded, setLoaded] = useState<string | null>(null);
   const [save, setSave] = useState<SaveState>({ kind: "idle" });
@@ -62,6 +64,7 @@ export function NotesPanel({ notes, path, onPath, view, onView, naming, onNamed,
   const [confirming, setConfirming] = useState(false);
   const [unreadable, setUnreadable] = useState(false);
   const editing = useRef<Editing | null>(null);
+  const renaming = useRef<Promise<boolean> | null>(null);
   const titleField = useRef<HTMLInputElement>(null);
   const editor = useRef<EditorView | null>(null);
   const language = useMemo(() => markdown({ base: markdownLanguage, codeLanguages: languages }), []);
@@ -137,6 +140,17 @@ export function NotesPanel({ notes, path, onPath, view, onView, naming, onNamed,
     },
     [write],
   );
+
+  useEffect(() => {
+    if (!beforeMoveRef) return;
+    beforeMoveRef.current = async (from) => {
+      const doc = editing.current;
+      if (!path || !doc || (path !== from && !path.startsWith(`${from}/`))) return;
+      await flush(doc);
+      if (doc.text !== doc.saved) throw new Error("Salve as alterações da nota aberta antes de continuar.");
+    };
+    return () => { beforeMoveRef.current = null; };
+  }, [beforeMoveRef, flush, path]);
 
   /** Reads the note from disk into the editor. */
   const load = useCallback(
@@ -228,12 +242,42 @@ export function NotesPanel({ notes, path, onPath, view, onView, naming, onNamed,
   }, [dictated]);
 
   const commitTitle = async () => {
-    if (!path || title === noteTitle(path)) return setTitleError(null);
-    await flush();
-    const result = await rename(path, title);
-    if (!result.ok) return setTitleError(result.reason);
-    setTitleError(null);
-    onPath(result.path);
+    if (renaming.current) return renaming.current;
+    if (!path || title === noteTitle(path)) {
+      setTitleError(null);
+      return true;
+    }
+    const operation = (async () => {
+      try {
+        await flush();
+        const doc = editing.current;
+        if (doc && doc.text !== doc.saved) return false;
+        const result = await rename(path, title);
+        if (!result.ok) {
+          setTitleError(result.reason);
+          return false;
+        }
+        setTitleError(null);
+        onPath(result.path);
+        return true;
+      } catch (failure) {
+        setTitleError(String(failure));
+        return false;
+      }
+    })();
+    renaming.current = operation;
+    try {
+      return await operation;
+    } finally {
+      renaming.current = null;
+    }
+  };
+
+  const closeNote = async () => {
+    const doc = editing.current;
+    await flush(doc);
+    if (doc && doc.text !== doc.saved) return;
+    if (await commitTitle()) onClose();
   };
 
   const deleteNote = async () => {
@@ -263,6 +307,7 @@ export function NotesPanel({ notes, path, onPath, view, onView, naming, onNamed,
   return (
     <div data-testid="notes-panel" className="flex min-h-0 flex-1 flex-col">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-hud-line/60 bg-hud-panel px-4">
+        <div className="flex min-w-0 max-w-[55%] items-center gap-1 rounded-md bg-hud-void/55 py-0.5 pl-2 pr-0.5">
         <input
           ref={titleField}
           aria-label="Título da nota"
@@ -282,10 +327,16 @@ export function NotesPanel({ notes, path, onPath, view, onView, naming, onNamed,
               setTitleError(null);
             }
           }}
-          className="min-w-0 flex-1 truncate bg-transparent text-[15px] font-semibold text-hud-light outline-none select-text placeholder:text-hud-text/35"
+          className="min-w-0 truncate bg-transparent text-[15px] font-semibold text-hud-light outline-none select-text [field-sizing:content] placeholder:text-hud-text/35"
           placeholder="Título"
         />
-        <span role="status" data-testid="note-status" className={`shrink-0 text-[11px] ${titleError || save.kind === "error" ? "text-hud-alert" : "text-hud-text/45"}`}>
+        <button type="button" aria-label="Fechar nota" title="Fechar nota"
+          onMouseDown={(event) => event.preventDefault()} onClick={() => void closeNote()}
+          className="grid size-6 shrink-0 cursor-pointer place-items-center rounded text-hud-text/60 outline-none hover:bg-hud-light/10 hover:text-hud-light focus-visible:ring-1 focus-visible:ring-hud-light/50">
+          <X aria-hidden size={14} />
+        </button>
+        </div>
+        <span role="status" data-testid="note-status" className={`ml-auto shrink-0 text-[11px] ${titleError || save.kind === "error" ? "text-hud-alert" : "text-hud-text/45"}`}>
           {titleError ??
             (dictation.state === "listening"
               ? "Ditando… solte para inserir"

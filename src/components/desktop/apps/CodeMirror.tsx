@@ -52,6 +52,7 @@ interface CodeMirrorProps {
   language: Extension | null;
   wrap?: boolean;
   placeholder?: string;
+  ariaLabel?: string;
   /** The live view, for toolbar commands. */
   editorRef?: RefObject<EditorView | null>;
   className?: string;
@@ -61,7 +62,7 @@ interface CodeMirrorProps {
  * Thin CodeMirror 6 host. One view per mount (StrictMode-safe); `doc` changes from outside
  * (open, new) replace the text, edits flow out through `onChange`.
  */
-export function CodeMirror({ doc, onChange, onCursor, language, wrap = false, placeholder, editorRef, className = "" }: CodeMirrorProps) {
+export function CodeMirror({ doc, onChange, onCursor, language, wrap = false, placeholder, ariaLabel, editorRef, className = "" }: CodeMirrorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const handlers = useRef({ onChange, onCursor });
@@ -71,10 +72,10 @@ export function CodeMirror({ doc, onChange, onCursor, language, wrap = false, pl
   const syncing = useRef(false);
   const languageCompartment = useRef(new Compartment()).current;
   const wrapCompartment = useRef(new Compartment()).current;
-  const initial = useRef({ language, wrap, placeholder });
+  const initial = useRef({ language, wrap, placeholder, ariaLabel });
 
   useEffect(() => {
-    const { language, wrap, placeholder } = initial.current;
+    const { language, wrap, placeholder, ariaLabel } = initial.current;
     const report = (state: EditorState) => {
       const { main } = state.selection;
       const line = state.doc.lineAt(main.head);
@@ -87,6 +88,7 @@ export function CodeMirror({ doc, onChange, onCursor, language, wrap = false, pl
         languageCompartment.of(language ?? []),
         wrapCompartment.of(wrap ? EditorView.lineWrapping : []),
         placeholder ? placeholderExtension(placeholder) : [],
+        ariaLabel ? EditorView.contentAttributes.of({ "aria-label": ariaLabel }) : [],
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const text = update.state.doc.toString();

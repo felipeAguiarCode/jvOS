@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
-import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { Bold, Code, Columns2, Eye, Heading1, Heading2, Italic, Link, List, ListOrdered, PenLine, Quote } from "lucide-react";
 import Markdown from "react-markdown";
@@ -9,6 +8,7 @@ import remarkGfm from "remark-gfm";
 import { useEditorDocument, type EditorStatus } from "../../../hooks/useEditorDocument";
 import { useDictation, type DictationApi } from "../../../lib/dictation";
 import type { FileFilter } from "../../../lib/files";
+import { prefixLines, wrapSelection } from "../../../lib/markdownEditing";
 import { CodeMirror, type CursorInfo } from "./CodeMirror";
 import { DictationButton } from "./DictationButton";
 import { ConfirmBar, FileButtons, StatusBar, StatusItem, ToolButton, Toolbar, ToolSeparator } from "./editorChrome";
@@ -22,37 +22,6 @@ const VIEWS: { mode: ViewMode; label: string; icon: typeof Eye }[] = [
   { mode: "split", label: "Editor e visualização", icon: Columns2 },
   { mode: "preview", label: "Só a visualização", icon: Eye },
 ];
-
-/** Wraps each selection with `before`/`after`, or unwraps it when already wrapped. */
-function wrapSelection(view: EditorView, before: string, after = before) {
-  view.dispatch(
-    view.state.changeByRange((range) => {
-      const text = view.state.sliceDoc(range.from, range.to);
-      const wrapped = text.length >= before.length + after.length && text.startsWith(before) && text.endsWith(after);
-      const insert = wrapped ? text.slice(before.length, text.length - after.length) : before + text + after;
-      const from = range.from + (wrapped ? 0 : before.length);
-      return { changes: { from: range.from, to: range.to, insert }, range: EditorSelection.range(from, from + (wrapped ? insert.length : text.length)) };
-    }),
-  );
-  view.focus();
-}
-
-/** Adds the prefix to every selected line, or removes it when every line already has it. */
-function prefixLines(view: EditorView, prefix: string | ((index: number) => string)) {
-  view.dispatch(
-    view.state.changeByRange((range) => {
-      const first = view.state.doc.lineAt(range.from).number;
-      const last = view.state.doc.lineAt(range.to).number;
-      const lines = Array.from({ length: last - first + 1 }, (_, i) => view.state.doc.line(first + i));
-      const prefixes = lines.map((_, i) => (typeof prefix === "function" ? prefix(i) : prefix));
-      const remove = lines.every((line, i) => line.text.startsWith(prefixes[i]));
-      const changes = lines.map((line, i) => (remove ? { from: line.from, to: line.from + prefixes[i].length, insert: "" } : { from: line.from, insert: prefixes[i] }));
-      const delta = prefixes.reduce((sum, p) => sum + (remove ? -p.length : p.length), 0);
-      return { changes, range: EditorSelection.range(lines[0].from, Math.max(lines[0].from, lines[lines.length - 1].to + delta)) };
-    }),
-  );
-  view.focus();
-}
 
 const DICTATION_STATUS: Record<Exclude<DictationApi["state"], "idle">, EditorStatus> = {
   listening: { text: "Ditando… solte para inserir", tone: "info" },

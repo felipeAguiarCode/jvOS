@@ -32,6 +32,8 @@ Este diretório registra as decisões que moldam o código. O formato está em [
 | [0026](0026-feature-comeca-pela-spec.md) | Toda feature começa pela spec (skill `feature`) | Aceito |
 | [0027](0027-grafo-notas-pode-criar-contexto-web.md) | O grafo de notas pode criar um contexto WebGL enquanto está na tela | Aceito |
 | [0028](0028-processo-claude-code-conversa-ate-cinco.md) | Um processo do Claude Code por conversa, até cinco respondendo, e agentes confinados no chat | Aceito |
+| [0029](0029-codex-app-server.md) | Codex App Server no JARVIS | Aceito |
+| [0030](0030-perfis-e-acesso-dos-agentes.md) | Perfis e acesso local dos contatos-agentes | Aceito |
 
 ## Regras
 

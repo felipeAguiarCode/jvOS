@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { line } from "./jarvisLines";
+import type { Provider } from "./assistantChoice";
 
 /** What the memory cleanup did with Claude Code. Mirrors `Sleep` in `src-tauri/src/assistant.rs`. */
 export type Cleanup = { outcome: "stopped"; freed: number } | { outcome: "busy" } | { outcome: "idle" };
@@ -30,18 +31,19 @@ export function formatBytes(bytes: number) {
 export const spokenBytes = (bytes: number) => formatBytes(bytes).replace(/MB$/, "megabytes").replace(/GB$/, "gigabytes");
 
 /** What JARVIS says about it. */
-export function cleanupLine(result: Cleanup, name: string) {
-  if (result.outcome === "busy") return line("cleanupBusy", name);
-  if (result.outcome === "idle") return line("cleanupIdle", name);
-  // Its RAM could not be read: stopped all the same.
-  if (!(result.freed > 0)) return line("cleanupStopped", name);
-  return line("cleanupDone", name, { freed: spokenBytes(result.freed) });
+export function cleanupLine(result: Cleanup, name: string, provider: Provider = "claude") {
+  const spoken = result.outcome === "busy" ? line("cleanupBusy", name)
+    : result.outcome === "idle" ? line("cleanupIdle", name)
+    : result.freed > 0 ? line("cleanupDone", name, { freed: spokenBytes(result.freed) })
+    : line("cleanupStopped", name);
+  return provider === "codex" ? spoken.replace("Claude", "Codex") : spoken;
 }
 
 /** …and what the settings show under the button. */
-export function cleanupSummary(result: Cleanup) {
-  if (result.outcome === "busy") return "O Claude Code está respondendo agora. Tente de novo quando ele terminar.";
-  if (result.outcome === "idle") return "Nada a liberar: o Claude Code já estava parado.";
-  const freed = result.freed > 0 ? `${formatBytes(result.freed)} de RAM liberados` : "Claude Code encerrado";
+export function cleanupSummary(result: Cleanup, provider: Provider = "claude") {
+  const runtime = provider === "codex" ? "Codex" : "Claude Code";
+  if (result.outcome === "busy") return `O ${runtime} está respondendo agora. Tente de novo quando ele terminar.`;
+  if (result.outcome === "idle") return `Nada a liberar: o ${runtime} já estava parado.`;
+  const freed = result.freed > 0 ? `${formatBytes(result.freed)} de RAM liberados` : `${runtime} encerrado`;
   return `${freed}. Ele volta na próxima pergunta, na mesma conversa.`;
 }

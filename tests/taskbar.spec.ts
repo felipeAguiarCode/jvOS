@@ -33,8 +33,7 @@ test("the top bar is on by default, turns off and on in the settings and drives 
   const box = (await bar.boundingBox())!;
   expect(box.height).toBe(28);
   expect(box.width).toBe(1920);
-  // Minimal: the time alone, the microphone as an icon (its state in the tooltip), no quality.
-  await expect(bar.getByRole("button", { name: "Data e hora" })).toHaveText(/^\d{2}:\d{2}$/);
+  await expect(bar.getByRole("button", { name: /Data e hora|Bateria \d/ })).toHaveCount(0);
   await expect(bar.getByRole("button", { name: /^Voice/ })).toHaveText("");
   await expect(bar.getByRole("button", { name: "Qualidade gráfica (Ctrl+Shift+Q)" })).toHaveCount(0);
   await page.screenshot({ path: `${SCREENS}/taskbar-minimal.png`, clip: { x: 0, y: 0, width: 1920, height: 40 } });
@@ -49,8 +48,6 @@ test("the top bar is on by default, turns off and on in the settings and drives 
   await page.mouse.click(1500, 500);
   await expect(bar.getByTestId("taskbar-title")).toHaveCount(0);
   await expect(bar).not.toContainText("JARVIS OS");
-  await bar.getByRole("button", { name: "Data e hora" }).click();
-  await expect(page.getByRole("dialog", { name: "Relógio" })).toBeVisible();
 
   // A maximised app stops below the bar, which stays usable.
   await page.evaluate(() => window.__JARVIS__!.voiceWindow({ kind: "ide", open: true }));
@@ -94,7 +91,7 @@ test("the advanced menu has a tab of its own for the top bar and its modules", a
   await page.waitForTimeout(400);
   await page.screenshot({ path: `${SCREENS}/advanced-taskbar.png` });
 
-  // Each module comes and goes live (quality and date start off: the bar is minimal).
+  // Each module comes and goes live; quality starts off.
   await expect(bar.getByRole("button", { name: "Qualidade gráfica (Ctrl+Shift+Q)" })).toHaveCount(0);
   await menu.getByRole("switch", { name: "Qualidade gráfica" }).click();
   await expect(bar.getByRole("button", { name: "Qualidade gráfica (Ctrl+Shift+Q)" })).toBeVisible();
@@ -108,13 +105,11 @@ test("the advanced menu has a tab of its own for the top bar and its modules", a
   await menu.getByRole("switch", { name: "Janelas abertas" }).click();
   await expect(bar.getByRole("button", { name: "Calculadora" })).toHaveCount(0);
 
-  await expect(bar.getByRole("button", { name: "Data e hora" })).toHaveText(/^\d{2}:\d{2}$/);
-  await menu.getByRole("switch", { name: "Data", exact: true }).click();
-  await expect(bar.getByRole("button", { name: "Data e hora" })).not.toHaveText(/^\d{2}:\d{2}$/);
+  await expect(menu.getByRole("switch", { name: /^(Data|Hora|Bateria)$/ })).toHaveCount(0);
 
   await expect
     .poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("jarvis.taskbar") ?? "{}")))
-    .toMatchObject({ quality: true, title: false, windows: false, date: true, clock: true });
+    .toEqual({ quality: true, title: false, windows: false, voice: true, pomodoro: true, music: true });
 
   // The search finds the tab too.
   await page.keyboard.press("Escape");

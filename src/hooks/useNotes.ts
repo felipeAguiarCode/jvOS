@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AGENT_NOTES_DIRECTORY } from "../lib/agentCommands";
 import { assistantFolder } from "../lib/assistant";
 import { isNoteFile, NEW_FOLDER, noteFileName, noteFolder, noteTitle, untitledName, type Note } from "../lib/notesArea";
 import { samePath } from "../lib/paths";
@@ -8,6 +9,7 @@ import { loadWorkspaceBackend, type DirEntry, type Encoding, type Eol, type Stam
 const READ_AT_ONCE = 4;
 /** Folders listed, at most (the notes folder and what is under it). */
 const MAX_FOLDERS = 200;
+const VISIBLE_HIDDEN_FOLDERS = new Set([AGENT_NOTES_DIRECTORY, ".agents"]);
 
 export type NotesStatus = "idle" | "loading" | "ready" | "unavailable" | "error";
 
@@ -58,7 +60,8 @@ export function useNotes(enabled: boolean) {
       const listing = await backend.list(root, dir);
       if (turn !== generation.current || session.current !== current) return;
       for (const entry of listing.entries) {
-        if (entry.hidden) continue;
+        const visibleHiddenFolder = dir === "" && entry.kind === "dir" && VISIBLE_HIDDEN_FOLDERS.has(entry.name.toLowerCase());
+        if (entry.hidden && !visibleHiddenFolder) continue;
         if (entry.kind === "dir") {
           dirs.push(entry.path);
           queue.push(entry.path);
@@ -205,21 +208,25 @@ export function useNotes(enabled: boolean) {
     [refresh],
   );
 
-  /** A note goes to another folder ("" is the notes folder), with its name. */
+  /** A note or folder goes to another folder ("" is the notes root), with its name. */
   const move = useCallback(
-    async (path: string, folder: string): Promise<RenameResult> => {
+    async (path: string, folder: string, kind: "note" | "folder" = "note"): Promise<RenameResult> => {
       const current = session.current;
       if (!current) return { ok: false, reason: "Disponível no app desktop" };
-      if (noteFolder(path) === folder) return { ok: true, path };
+      if (noteFolder(path).toLowerCase() === folder.toLowerCase()) return { ok: true, path };
+      if (kind === "folder" && (folder.toLowerCase() === path.toLowerCase() || folder.toLowerCase().startsWith(`${path.toLowerCase()}/`))) {
+        return { ok: false, reason: "Escolha um destino fora dessa pasta." };
+      }
       const name = path.slice(path.lastIndexOf("/") + 1);
       const target = `${folder ? `${folder}/` : ""}${name}`;
       if (latest.current.some((note) => note.path.toLowerCase() === target.toLowerCase())) return { ok: false, reason: "Já existe uma nota com esse nome nessa pasta" };
+      if (known.current.some((item) => item.toLowerCase() === target.toLowerCase())) return { ok: false, reason: "Já existe uma pasta com esse nome no destino" };
       try {
         await current.backend.rename(current.root, path, target);
       } catch (failure) {
         return { ok: false, reason: String(failure) };
       }
-      await refresh([target]);
+      await refresh(kind === "folder" ? null : [target]);
       return { ok: true, path: target };
     },
     [refresh],

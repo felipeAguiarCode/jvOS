@@ -1,4 +1,70 @@
 import { expect, test } from "@playwright/test";
+
+test("the dual boot menu waits for the BIOS and accepts the keyboard", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("jarvis.boot", '{"enabled":true,"sound":false}');
+    localStorage.setItem("jarvis.core", '{"mode":"2d"}');
+    window.__JARVIS_CODEX__ = { status: { signedIn: true, models: [{ id: "test", label: "Codex Teste", recommended: true }] } };
+  });
+  await page.goto("/");
+  const picker = page.getByRole("dialog", { name: /Gerenciador de inicialização/ });
+  await expect(page.getByTestId("boot")).toBeVisible();
+  await expect(picker).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeVisible();
+  await expect(page.getByTestId("greeting")).toHaveCount(0);
+  await expect(picker.getByRole("radio", { name: "Claude Code" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(picker.getByRole("combobox", { name: "Modelo do Codex" })).toHaveValue("test");
+  await page.keyboard.press("Enter");
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByTestId("greeting")).toBeVisible();
+});
+
+test("the boot menu remembers Codex and can continue with Claude after a failure", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("jarvis.boot", '{"enabled":false,"sound":false}');
+    localStorage.setItem("jarvis.core", '{"mode":"2d"}');
+    window.__JARVIS_CODEX__ = { status: { signedIn: true, models: [{ id: "test", label: "Codex Teste", recommended: true }] } };
+    if (localStorage.getItem("jarvis.assistantChoice")) window.__JARVIS_CODEX__.error = "Codex indisponível";
+  });
+  await page.goto("/");
+  const picker = page.getByRole("dialog", { name: /Gerenciador de inicialização/ });
+  await picker.getByText("Codex", { exact: true }).click();
+  await expect(picker.getByRole("combobox")).toHaveValue("test");
+  await picker.getByRole("button", { name: "Continuar" }).click();
+  await expect(picker).toHaveCount(0);
+  await page.reload();
+  await expect(picker.getByRole("radio", { name: "Codex", exact: true })).toBeChecked();
+  await expect(picker.getByRole("alert")).toContainText("Codex indisponível");
+  await expect(picker.getByRole("button", { name: "Continuar" })).toBeDisabled();
+  await picker.getByText("Claude Code", { exact: true }).click();
+  await picker.getByRole("button", { name: "Continuar" }).click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByTestId("greeting")).toHaveCount(0);
+});
+
+test("the boot menu waits for Codex login and allows retrying after a login error", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("jarvis.boot", '{"enabled":false,"sound":false}');
+    localStorage.setItem("jarvis.core", '{"mode":"2d"}');
+    window.__JARVIS_CODEX__ = { status: { signedIn: false, models: [] } };
+  });
+  await page.goto("/");
+  const picker = page.getByRole("dialog", { name: /Gerenciador de inicialização/ });
+  await picker.getByText("Codex", { exact: true }).click();
+  await picker.getByRole("button", { name: "Entrar com ChatGPT" }).click();
+  await expect(picker.getByRole("status")).toContainText("Conclua o login");
+  await page.evaluate(() => { window.__JARVIS_CODEX__!.status.loginError = "Login expirado"; });
+  await expect(picker.getByRole("alert")).toContainText("Login expirado");
+  await expect(picker.getByRole("button", { name: "Continuar" })).toBeDisabled();
+  await picker.getByRole("button", { name: "Entrar com ChatGPT" }).click();
+  await page.evaluate(() => {
+    window.__JARVIS_CODEX__!.status = { signedIn: true, models: [{ id: "test", label: "Codex Teste", recommended: true }] };
+  });
+  await expect(picker.getByRole("combobox")).toHaveValue("test");
+  await expect(picker.getByRole("button", { name: "Continuar" })).toBeEnabled();
+});
 import { greetingLines, GREETINGS } from "../src/lib/greetings";
 import { SCREENS, voiceStatus, waitForFrames } from "./helpers";
 

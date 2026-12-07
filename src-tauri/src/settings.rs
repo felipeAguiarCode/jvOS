@@ -253,7 +253,7 @@ fn sanitize_voice_commands(commands: Vec<VoiceCommand>) -> Vec<VoiceCommand> {
 const MAX_TEXT: usize = 300;
 const LANGUAGES: [&str; 3] = ["pt", "en", "auto"];
 /// Claude Code's model aliases, plus "default". Mirrors `ASSISTANT_MODELS` in src/lib/settings.ts.
-const ASSISTANT_MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "default"];
+pub(crate) const ASSISTANT_MODELS: [&str; 4] = ["haiku", "sonnet", "opus", "default"];
 /// Mirrors `MAX_NAME` in src/lib/settings.ts.
 const MAX_NAME: usize = 40;
 /// Mirrors `Theme` in src/lib/theme.ts.

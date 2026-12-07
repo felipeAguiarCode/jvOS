@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useReducedMotion } from "motion/react";
+import { Focus, List, Minus, Plus } from "lucide-react";
 import {
   AdditiveBlending,
   BufferAttribute,
@@ -40,6 +41,9 @@ const CEREBELLUM = 260;
 const DRIFT = 0.06;
 /** Camera distance per unit of the graph's radius that keeps it all in a 50° view, with a margin. */
 const FIT = 2.5;
+const HOME_YAW = 0.5;
+const HOME_PITCH = 0.2;
+const SIMULATION_STEP = 1 / 100;
 /** An edge is an axon: a curve of this many straight pieces, bowed outwards by this share of its length. */
 const SEGMENTS = 8;
 const BOW = 0.1;
@@ -133,11 +137,11 @@ function brainShell(map: CanvasTexture) {
   return shell;
 }
 
-/** Dots drawn as light: a fixed number of them, the unused ones black (additive, so unseen). */
+/** Dots drawn as light. Unused slots have zero alpha so they also disappear over the chart background. */
 function glowPoints(capacity: number, size: number, map: CanvasTexture) {
   const geometry = new BufferGeometry();
   geometry.setAttribute("position", new BufferAttribute(new Float32Array(capacity * 3), 3));
-  geometry.setAttribute("color", new BufferAttribute(new Float32Array(capacity * 3), 3));
+  geometry.setAttribute("color", new BufferAttribute(new Float32Array(capacity * 4), 4));
   const points = new Points(geometry, new PointsMaterial({ map, size, sizeAttenuation: true, vertexColors: true, transparent: true, blending: AdditiveBlending, depthWrite: false }));
   points.frustumCulled = false;
   return points;
@@ -174,6 +178,7 @@ interface NotesGraphProps {
   graph: NotesGraphData;
   /** The note open in the editor, lit apart. */
   selected: string | null;
+  isolateSelection: boolean;
   /** The notes JARVIS read for its latest answer (node ids): they fire, and what they reach lights up. */
   recalled: string[];
   /** The app window is hidden: nothing is drawn. */
@@ -181,6 +186,7 @@ interface NotesGraphProps {
   /** False while another app has the focus: half the frame rate. */
   focused: boolean;
   onNode: (node: GraphNode) => void;
+  onClearSelection: () => void;
 }
 
 /**
@@ -192,7 +198,7 @@ interface NotesGraphProps {
  * opens it. Its WebGL context lives only while it is on screen (ADR-0027) and it draws on the
  * core's frame clock. Every node is also a button, in a list the keyboard and screen readers open.
  */
-export function NotesGraph({ graph, selected, recalled, paused, focused, onNode }: NotesGraphProps) {
+export function NotesGraph({ graph, selected, isolateSelection, recalled, paused, focused, onNode, onClearSelection }: NotesGraphProps) {
   const host = useRef<HTMLDivElement>(null);
   const names = useRef<HTMLDivElement>(null);
   /** The box's size, kept by the resize observer: reading it every frame would force a style pass. */
@@ -210,15 +216,18 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
   const built = useRef<Built | null>(null);
   const tones = useRef<Record<Tone, Color> | null>(null);
   /** `zoomed`: the user chose the distance (the wheel); until then the camera keeps the whole graph in sight. */
-  const view = useRef({ yaw: 0.5, pitch: 0.2, distance: 0, zoomed: false, dragging: false, dirty: true });
+  const view = useRef({ yaw: HOME_YAW, pitch: HOME_PITCH, yawSpeed: 0, pitchSpeed: 0, distance: 0, zoomed: false, dragging: false, dirty: true });
 
   const selectedIndex = useMemo(() => graph.nodes.findIndex((node) => node.id === selected), [graph, selected]);
+  const isolated = isolateSelection ? selectedIndex : -1;
+  const adjacent = useMemo(() => neighbours(graph), [graph]);
+  const direct = useMemo(() => new Set(isolated >= 0 ? adjacent[isolated] : []), [adjacent, isolated]);
   const recalledIndexes = useMemo(() => {
     const wanted = new Set(recalled);
     return graph.nodes.flatMap((node, index) => (wanted.has(node.id) ? [index] : []));
   }, [graph, recalled]);
-  const latest = useRef({ graph, onNode, hovered, reduced, recalledIndexes });
-  latest.current = { graph, onNode, hovered, reduced, recalledIndexes };
+  const latest = useRef({ graph, onNode, hovered, reduced, recalledIndexes, isolated, direct });
+  latest.current = { graph, onNode, hovered, reduced, recalledIndexes, isolated, direct };
 
   /** The nodes that show their name: the busiest, the open note, the recalled, the one under the pointer and its neighbours. */
   const named = useMemo(() => {
@@ -229,9 +238,10 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
       .slice(0, Math.min(NAMED, Math.max(6, Math.ceil(graph.nodes.length / 3))))
       .map((item) => item.index);
     if (graph.nodes.length <= NAME_ALL) return graph.nodes.map((_, index) => index);
-    const near = hovered === null ? [] : [hovered, ...(built.current?.next[hovered] ?? []).slice(0, 10)];
+    if (isolated >= 0) return [isolated, ...Array.from(direct).slice(0, NAMED)];
+    const near = hovered === null ? [] : [hovered, ...(adjacent[hovered] ?? []).slice(0, 10)];
     return [...new Set([...busiest, ...(selectedIndex >= 0 ? [selectedIndex] : []), ...recalledIndexes.slice(0, NAMED), ...near])].filter((index) => index < graph.nodes.length);
-  }, [graph, hovered, selectedIndex, recalledIndexes]);
+  }, [graph, hovered, selectedIndex, recalledIndexes, isolated, direct, adjacent]);
 
   // The renderer and its canvas: created when the graph shows up, gone with it (ADR-0027).
   useEffect(() => {
@@ -320,7 +330,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
       halos,
       lines,
       sizes,
-      next: neighbours(graph),
+      next: adjacent,
       around,
       bends: new Float32Array(graph.edges.length * 3),
       tints: new Float32Array(count * 3),
@@ -347,7 +357,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
       nodes.dispose();
       halos.dispose();
     };
-  }, [graph, ready]);
+  }, [graph, ready, adjacent]);
 
   // Colours: by kind, the open note and the recalled ones apart; a node under the pointer dims all but its neighbours.
   useEffect(() => {
@@ -357,24 +367,28 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
     const light = tokenColor("--color-hud-light", "#e0fbff", within);
     const amber = tokenColor("--color-hud-amber", "#fbbf24", within);
     const palette = {
-      note: tokenColor("--color-hud-holo", "#5eead4", within),
+      note: tokenColor("--color-graph-note", "#69daec", within),
       tag: amber,
-      missing: tokenColor("--color-hud-text", "#a8dbe5", within).multiplyScalar(0.45),
+      missing: tokenColor("--color-graph-missing", "#8191b7", within),
       selected: light,
-      recalled: light.clone().lerp(amber, 0.45),
-      line: tokenColor("--color-hud-cyan", "#22d3ee", within),
+      recalled: tokenColor("--color-graph-recalled", "#bb9afb", within),
+      line: tokenColor("--color-graph-link", "#86aef1", within),
     };
     // The links are quiet, as in Obsidian: half way to the grey of the text.
     const thread = palette.line.clone().lerp(tokenColor("--color-hud-text", "#a8dbe5", within), 0.55);
     tones.current = { line: palette.line, tag: palette.tag, recalled: palette.recalled };
     const shell = stage.current?.shell;
     if (shell) {
-      (shell.material as PointsMaterial).color.copy(palette.line).multiplyScalar(hovered === null ? 0.5 : 0.22);
+      (shell.material as PointsMaterial).color.copy(palette.line).multiplyScalar(isolated >= 0 ? 0.075 : hovered === null ? 0.28 : 0.12);
       shell.visible = graph.nodes.length > 0;
     }
     const remembered = new Set(recalledIndexes);
     const lit = hovered === null ? null : new Set([hovered, ...current.next[hovered]]);
-    const shade = (index: number) => (lit === null || lit.has(index) ? 1 : 0.16);
+    const shade = (index: number) => {
+      if (isolated < 0) return lit === null || lit.has(index) ? 1 : 0.16;
+      if (index === isolated) return 1;
+      return direct.has(index) ? 0.76 : 0.055;
+    };
     const colour = new Color();
     graph.nodes.forEach((node, index) => {
       colour.copy(index === selectedIndex ? palette.selected : remembered.has(index) ? palette.recalled : palette[node.kind]);
@@ -387,8 +401,12 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
     if (current.halos.instanceColor) current.halos.instanceColor.needsUpdate = true;
     const colours = current.lines.geometry.getAttribute("color") as BufferAttribute;
     graph.edges.forEach((edge, index) => {
-      const on = lit === null ? 0.5 : lit.has(edge.source) && lit.has(edge.target) && (edge.source === hovered || edge.target === hovered) ? 1 : 0.06;
-      colour.copy(lit !== null && on === 1 ? (edge.kind === "tag" ? palette.tag : palette.line) : edge.kind === "tag" ? palette.tag.clone().lerp(thread, 0.5) : thread).multiplyScalar(on);
+      const anchor = isolated >= 0 ? isolated : hovered ?? selectedIndex;
+      const highlight = edge.source === anchor || edge.target === anchor;
+      const intensity = isolated >= 0 ? (highlight ? 0.9 : 0.095) : highlight ? 1 : lit === null ? 0.46 : 0.08;
+      colour.copy(highlight ? (edge.kind === "tag" ? palette.tag : palette.line) : thread);
+      if (!highlight && edge.kind === "tag") colour.lerp(palette.tag, 0.45);
+      colour.multiplyScalar(intensity);
       // Brighter by the neurons, fainter in the middle of the axon.
       for (let piece = 0; piece < SEGMENTS; piece++) {
         for (let end = 0; end < 2; end++) {
@@ -400,7 +418,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
     });
     colours.needsUpdate = true;
     view.current.dirty = true;
-  }, [graph, ready, hovered, selectedIndex, recalledIndexes]);
+  }, [graph, ready, hovered, selectedIndex, recalledIndexes, isolated, direct]);
 
   // The frames: the layout settling, the slow turn, the neurons firing, the drawing and the names following their nodes.
   useEffect(() => {
@@ -420,6 +438,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
     const placed = new WeakMap<Element, [number, number]>();
     let ambient = AMBIENT_EVERY;
     let recall = 0.4;
+    let remaining = 0;
     const probe = import.meta.env.DEV ? (window.__JARVIS_GRAPH__ ??= { frames: 0, nodes: () => [], impulses: () => 0, sent: 0 }) : null;
     if (probe) {
       probe.nodes = () => {
@@ -485,7 +504,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
     };
     const animate = (current: Built, seconds: number) => {
       const { signal, glow } = current;
-      const { graph: shown, recalledIndexes: remembered } = latest.current;
+      const { graph: shown, recalledIndexes: remembered, isolated, direct } = latest.current;
       const positions = current.simulation.positions;
       ambient -= seconds;
       if (ambient <= 0 && shown.edges.length > 0) {
@@ -507,7 +526,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
       const lights = current.impulses.geometry.getAttribute("color") as BufferAttribute;
       for (let index = 0; index < IMPULSES; index++) {
         if (signal.at[index] < 0) {
-          lights.setXYZ(index, 0, 0, 0);
+          lights.setXYZW(index, 0, 0, 0, 0);
           continue;
         }
         const edge = shown.edges[signal.edge[index]];
@@ -519,7 +538,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
           const tone = signal.tone[index];
           const hops = signal.hops[index];
           signal.at[index] = -1;
-          lights.setXYZ(index, 0, 0, 0);
+          lights.setXYZW(index, 0, 0, 0, 0);
           flare(current, node, tone === "recalled" ? 1.1 : 0.8);
           if (hops > 0 && Math.random() < RELAY) fire(current, node, hops - 1, tone === "recalled" ? tone : null, 2, signal.edge[index]);
           continue;
@@ -527,22 +546,23 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
         curve(current, signal.edge[index], signal.forward[index] ? signal.at[index] : 1 - signal.at[index], point);
         places.setXYZ(index, point.x, point.y, point.z);
         const tone = tones.current?.[signal.tone[index]];
-        const bright = 0.75 + 0.25 * Math.sin(Math.PI * signal.at[index]);
-        lights.setXYZ(index, (tone?.r ?? 1) * bright, (tone?.g ?? 1) * bright, (tone?.b ?? 1) * bright);
+        const connected = isolated < 0 || edge.source === isolated || edge.target === isolated;
+        const bright = (connected ? 1 : 0.4) * (0.75 + 0.25 * Math.sin(Math.PI * signal.at[index]));
+        lights.setXYZW(index, (tone?.r ?? 1) * bright, (tone?.g ?? 1) * bright, (tone?.b ?? 1) * bright, 1);
       }
       places.needsUpdate = lights.needsUpdate = true;
       const spots = current.flares.geometry.getAttribute("position") as BufferAttribute;
       const shines = current.flares.geometry.getAttribute("color") as BufferAttribute;
       for (let index = 0; index < FLARES; index++) {
         glow.left[index] -= seconds;
-        if (glow.left[index] <= 0) {
-          shines.setXYZ(index, 0, 0, 0);
+        const node = glow.node[index];
+        if (glow.left[index] <= 0 || (isolated >= 0 && node !== isolated && !direct.has(node))) {
+          shines.setXYZW(index, 0, 0, 0, 0);
           continue;
         }
-        const node = glow.node[index];
-        const fade = (glow.left[index] / FLARE_LIFE) ** 2 * glow.strength[index];
+        const fade = (glow.left[index] / FLARE_LIFE) ** 2 * glow.strength[index] * (direct.has(node) ? 0.65 : 1);
         spots.setXYZ(index, positions[node * 3], positions[node * 3 + 1], positions[node * 3 + 2]);
-        shines.setXYZ(index, current.tints[node * 3] * fade, current.tints[node * 3 + 1] * fade, current.tints[node * 3 + 2] * fade);
+        shines.setXYZW(index, current.tints[node * 3] * fade, current.tints[node * 3 + 1] * fade, current.tints[node * 3 + 2] * fade, Math.min(1, fade));
       }
       spots.needsUpdate = shines.needsUpdate = true;
     };
@@ -563,17 +583,20 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
       const current = built.current;
       const at = stage.current;
       const eye = view.current;
-      const delta = Math.min((now - last) / 1000, 0.1);
+      const delta = Math.min(Math.max((now - last) / 1000, 0), 0.05);
       last = now;
       if (!current || !at) return;
       const { simulation } = current;
       const count = latest.current.graph.nodes.length;
       if (!current.settled) {
-        // Two steps a frame: it settles in a couple of seconds.
-        current.settled = !(simulation.step() && simulation.step());
-        eye.dirty = true;
-        moved = true;
-      }
+        remaining += delta;
+        while (remaining >= SIMULATION_STEP && !current.settled) {
+          current.settled = !simulation.step();
+          remaining -= SIMULATION_STEP;
+          eye.dirty = true;
+          moved = true;
+        }
+      } else remaining = 0;
       // Far enough to see every node, whichever way it is turned (and a little more, for the names).
       if (moved) far = simulation.extent();
       const fit = (far * 1.12 + 6) * FIT;
@@ -582,9 +605,14 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
         eye.dirty = true;
       }
       // Alive: the neurons fire. Under the pointer (someone is reading it) and with motion off, it is still.
-      const alive = !latest.current.reduced && latest.current.hovered === null;
+      const alive = !latest.current.reduced && (latest.current.hovered === null || latest.current.isolated >= 0);
       const drifting = alive && !eye.dragging;
-      if (drifting) eye.yaw += delta * DRIFT;
+      if (drifting) {
+        eye.yaw += delta * ((latest.current.isolated >= 0 ? 0 : DRIFT) + eye.yawSpeed);
+        eye.pitch = Math.min(1.4, Math.max(-1.4, eye.pitch + delta * eye.pitchSpeed));
+        eye.yawSpeed *= Math.exp(-7 * delta);
+        eye.pitchSpeed *= Math.exp(-7 * delta);
+      }
       if (!alive && quiet(current)) eye.dirty = true;
       if (!eye.dirty && !alive) return;
       // The slow turn and the impulses alone are drawn every other frame: half the cost, and it looks the same.
@@ -667,7 +695,10 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
         }
         const visibility = depth < 1 ? "visible" : "hidden";
         if (style.visibility !== visibility) style.visibility = visibility;
-        const faded = (label as HTMLElement).dataset.hovered !== undefined ? "1" : Math.min(1, Math.max(0.3, 1.25 - (depth - near) / Math.max(far_ - near, 1e-6))).toFixed(1);
+        const emphasized = (label as HTMLElement).dataset.emphasized !== undefined;
+        const { isolated, direct } = latest.current;
+        const faded = isolated >= 0 && index !== isolated ? (direct.has(index) ? "0.85" : "0.13") :
+          emphasized ? "1" : Math.min(1, Math.max(0.48, 1.25 - (depth - near) / Math.max(far_ - near, 1e-6))).toFixed(1);
         if (style.opacity !== faded) style.opacity = faded;
       }
     });
@@ -696,30 +727,39 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
   };
 
   /** A press: where it is, whether it travelled, and the node under it (dragged) or none (the graph turns). */
-  const press = useRef<{ x: number; y: number; moved: boolean; node: number | null } | null>(null);
+  const press = useRef<{ x: number; y: number; time: number; moved: boolean; node: number | null } | null>(null);
   const grip = useRef(new Vector3());
+
+  const zoom = useCallback((factor: number) => {
+    const radius = built.current?.simulation.radius;
+    if (!radius) return;
+    const eye = view.current;
+    eye.distance = Math.min(radius * 12, Math.max(radius * 0.8, eye.distance * factor));
+    eye.zoomed = true;
+    eye.dirty = true;
+  }, []);
+  const resetView = () => {
+    Object.assign(view.current, { yaw: HOME_YAW, pitch: HOME_PITCH, yawSpeed: 0, pitchSpeed: 0, zoomed: false, dirty: true });
+    setHovered(null);
+  };
 
   // The wheel zooms (and must not scroll anything): a listener that may prevent the default.
   useEffect(() => {
     const element = host.current;
     if (!element) return;
     const onWheel = (event: WheelEvent) => {
-      const radius = built.current?.simulation.radius;
-      if (!radius) return;
       event.preventDefault();
-      const eye = view.current;
-      eye.distance = Math.min(radius * 12, Math.max(radius * 0.8, eye.distance * Math.exp(event.deltaY * 0.001)));
-      eye.zoomed = true;
-      eye.dirty = true;
+      zoom(Math.exp(event.deltaY * 0.001));
     };
     element.addEventListener("wheel", onWheel, { passive: false });
     return () => element.removeEventListener("wheel", onWheel);
-  }, []);
+  }, [zoom]);
 
   const links = graph.edges.length;
   const notes = graph.nodes.filter((node) => node.kind === "note").length;
+  const inspected = graph.nodes[isolated >= 0 ? isolated : hovered ?? selectedIndex];
   return (
-    <div data-testid="notes-graph" className="relative min-h-0 flex-1 overflow-hidden">
+    <div data-testid="notes-graph" data-isolated={isolated >= 0 || undefined} className="notes-graph-stage relative min-h-0 flex-1 overflow-hidden">
       <div
         ref={host}
         className={`absolute inset-0 touch-none ${hovered !== null ? "cursor-pointer" : "cursor-grab active:cursor-grabbing"}`}
@@ -728,7 +768,8 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
           event.currentTarget.setPointerCapture(event.pointerId);
           const box = event.currentTarget.getBoundingClientRect();
           const node = pick(event.clientX - box.left, event.clientY - box.top);
-          press.current = { x: event.clientX, y: event.clientY, moved: false, node };
+          press.current = { x: event.clientX, y: event.clientY, time: event.timeStamp, moved: false, node };
+          view.current.yawSpeed = view.current.pitchSpeed = 0;
           view.current.dragging = node === null;
         }}
         onPointerMove={(event) => {
@@ -738,6 +779,8 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
             const dx = event.clientX - held.x;
             const dy = event.clientY - held.y;
             if (!held.moved && Math.hypot(dx, dy) < CLICK_PX) return;
+            const elapsed = Math.max(16, event.timeStamp - held.time) / 1000;
+            held.time = event.timeStamp;
             held.moved = true;
             held.x = event.clientX;
             held.y = event.clientY;
@@ -757,6 +800,10 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
             const eye = view.current;
             eye.yaw += dx * 0.006;
             eye.pitch = Math.min(1.4, Math.max(-1.4, eye.pitch + dy * 0.006));
+            if (!latest.current.reduced) {
+              eye.yawSpeed = Math.max(-3, Math.min(3, dx * 0.003 / elapsed));
+              eye.pitchSpeed = Math.max(-3, Math.min(3, dy * 0.003 / elapsed));
+            }
             eye.dirty = true;
             return;
           }
@@ -767,6 +814,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
           const held = press.current;
           press.current = null;
           view.current.dragging = false;
+          if (held && event.timeStamp - held.time > 100) view.current.yawSpeed = view.current.pitchSpeed = 0;
           if (held?.node !== null && held?.moved && built.current) {
             // Let go: the layout settles once more.
             built.current.simulation.hold(null);
@@ -776,6 +824,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
           const box = event.currentTarget.getBoundingClientRect();
           const under = pick(event.clientX - box.left, event.clientY - box.top);
           if (under !== null) onNode(graph.nodes[under]);
+          else if (held.node === null) onClearSelection();
         }}
         onPointerCancel={() => {
           if (press.current?.node !== null && press.current?.moved && built.current) {
@@ -784,6 +833,7 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
           }
           press.current = null;
           view.current.dragging = false;
+          view.current.yawSpeed = view.current.pitchSpeed = 0;
         }}
         onPointerLeave={() => {
           if (!press.current && latest.current.hovered !== null) setHovered(null);
@@ -795,8 +845,13 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
               key={graph.nodes[index].id}
               data-index={index}
               data-hovered={index === hovered || undefined}
-              className={`absolute top-0 left-0 max-w-[180px] truncate rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap will-change-transform ${
-                index === hovered ? "bg-hud-panel/90 text-hud-light" : graph.nodes[index].kind === "tag" ? "text-hud-amber/80" : index === selectedIndex ? "text-hud-light" : "text-hud-text/65"
+              data-selected={index === selectedIndex || undefined}
+              data-connected={direct.has(index) || undefined}
+              data-emphasized={index === hovered || index === selectedIndex || recalledIndexes.includes(index) || undefined}
+              className={`absolute top-0 left-0 max-w-[190px] truncate rounded-md px-2 py-1 text-[11px] font-medium whitespace-nowrap will-change-transform ${
+                index === hovered || index === selectedIndex ? "border border-white/20 bg-[#112237] text-white shadow-lg" :
+                  recalledIndexes.includes(index) ? "bg-[#171a31]/85 text-(--color-graph-recalled)" :
+                    graph.nodes[index].kind === "tag" ? "bg-[#141d2d]/75 text-hud-amber" : "bg-[#101b2b]/75 text-hud-text/85"
               }`}
               style={{ visibility: "hidden" }}
             >
@@ -805,46 +860,56 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
           ))}
         </div>
       </div>
-      {failed && <p className="absolute inset-0 grid place-items-center text-[13px] text-hud-alert">Não foi possível desenhar o grafo</p>}
-      {graph.nodes.length === 0 && <p className="absolute inset-0 grid place-items-center text-[13px] text-hud-text/45">Nenhuma nota para ligar ainda</p>}
-      <div className="pointer-events-none absolute bottom-3 left-4 space-y-1 text-[11px] text-hud-text/55">
+      {failed ? <p className="pointer-events-none absolute inset-0 grid place-items-center text-[13px] text-hud-alert">Não foi possível desenhar o grafo</p> :
+        graph.nodes.length === 0 && <p className="pointer-events-none absolute inset-0 grid place-items-center text-[13px] text-hud-text/55">Nenhuma nota para ligar ainda</p>}
+      <div className="pointer-events-none absolute top-4 left-4 max-w-[calc(100%-11rem)]">
+        <h2 className="text-sm font-semibold text-hud-light">Trilhar rede</h2>
+        <p data-testid="notes-graph-count" className="mt-1 text-[11px] tabular-nums text-hud-text/65">
+          {notes} {notes === 1 ? "nota" : "notas"} · {links} {links === 1 ? "ligação" : "ligações"}
+          {graph.hidden > 0 && ` · ${graph.hidden} mais antigas fora do grafo`}
+        </p>
+      </div>
+      <div className="pointer-events-none absolute right-14 bottom-4 left-4 flex flex-wrap items-end justify-between gap-2">
+        <div className="space-y-2 rounded-xl border border-white/10 bg-[#0d1726]/90 px-3 py-2.5 text-[11px] text-hud-text/65">
         {graph.nodes.length > 0 && links === 0 && <p>Escreva [[Nome da nota]] ou #tag para criar ligações</p>}
         {recalledIndexes.length > 0 && (
           <p data-testid="notes-graph-recalled" className="text-hud-light/80">
             {recalledIndexes.length === 1 ? "1 nota consultada" : `${recalledIndexes.length} notas consultadas`} pelo JARVIS na última resposta
           </p>
         )}
-        <p data-testid="notes-graph-count">
-          {notes} {notes === 1 ? "nota" : "notas"} · {links} {links === 1 ? "ligação" : "ligações"}
-          {graph.hidden > 0 && ` · ${graph.hidden} mais antigas fora do grafo`}
-        </p>
-        <p aria-hidden className="flex gap-3">
-          <Legend className="bg-hud-holo">notas</Legend>
-          <Legend className="bg-hud-amber">tags</Legend>
-          <Legend className="bg-hud-text/45">a criar</Legend>
-          {recalledIndexes.length > 0 && <Legend className="bg-hud-light">consultadas</Legend>}
-        </p>
+          <p className="flex flex-wrap gap-x-3 gap-y-1">
+            <Legend className="bg-(--color-graph-note)">Notas</Legend>
+            <Legend className="bg-hud-amber">Tags</Legend>
+            <Legend className="bg-(--color-graph-missing)">A criar</Legend>
+            {recalledIndexes.length > 0 && <Legend className="bg-(--color-graph-recalled)">Consultadas</Legend>}
+          </p>
+        </div>
+        {inspected && (
+          <div data-testid="notes-graph-focus" className="max-w-52 rounded-xl border border-white/10 bg-[#0d1726]/90 px-3 py-2">
+            <p className="truncate text-xs font-semibold text-hud-light">{inspected.label}</p>
+            <p className="mt-0.5 text-[11px] capitalize text-hud-text/65">{KIND_LABEL[inspected.kind]} · {inspected.degree} {inspected.degree === 1 ? "ligação" : "ligações"}</p>
+          </div>
+        )}
       </div>
       {/* Every node, for the keyboard and screen readers: the same as a click on it. The list is
           built when asked for: a button a node, always there, weighed on every frame of the graph. */}
       <nav
         aria-label="Nós do grafo"
-        className="sr-only focus-within:not-sr-only focus-within:absolute focus-within:top-3 focus-within:right-3 focus-within:flex focus-within:max-h-[70%] focus-within:w-64 focus-within:flex-col focus-within:rounded-lg focus-within:border focus-within:border-hud-line/40 focus-within:bg-hud-panel focus-within:p-2"
+        className="absolute top-4 right-4 z-10 flex max-h-[70%] flex-col items-end gap-1.5"
       >
-        <button
-          type="button"
-          aria-expanded={listed}
-          onClick={() => setListed((open) => !open)}
-          className="block w-full shrink-0 cursor-pointer rounded px-2 py-1 text-left text-[12px] font-medium text-hud-light outline-none hover:bg-hud-cyan/10 focus-visible:ring-1 focus-visible:ring-hud-light/50"
-        >
-          {listed ? "Esconder a lista de nós" : "Listar os nós do grafo"}
-        </button>
+        <div className="flex shrink-0 gap-0.5 rounded-xl border border-white/10 bg-[#0d1726]/95 p-0.5">
+          <GraphControl label="Diminuir zoom" onClick={() => zoom(1.18)}><Minus size={15} /></GraphControl>
+          <GraphControl label="Reenquadrar grafo" onClick={resetView}><Focus size={15} /></GraphControl>
+          <GraphControl label="Aumentar zoom" onClick={() => zoom(1 / 1.18)}><Plus size={15} /></GraphControl>
+          <GraphControl label={listed ? "Esconder a lista de nós" : "Listar os nós do grafo"} expanded={listed} onClick={() => setListed((open) => !open)}><List size={15} /></GraphControl>
+        </div>
         {listed && (
-          <ul className="hud-scroll mt-1 min-h-0 space-y-0.5 overflow-y-auto">
+          <ul className="hud-scroll min-h-0 w-64 space-y-0.5 overflow-y-auto rounded-xl border border-white/10 bg-[#0d1726]/95 p-1.5">
             {graph.nodes.map((node) => (
               <li key={node.id}>
                 <button
                   type="button"
+                  aria-current={node.id === selected ? "true" : undefined}
                   onClick={() => onNode(node)}
                   className="block w-full cursor-pointer truncate rounded px-2 py-1 text-left text-[12px] text-hud-text/85 outline-none hover:bg-hud-cyan/10 focus-visible:ring-1 focus-visible:ring-hud-light/50"
                 >
@@ -856,6 +921,15 @@ export function NotesGraph({ graph, selected, recalled, paused, focused, onNode 
         )}
       </nav>
     </div>
+  );
+}
+
+function GraphControl({ label, expanded, onClick, children }: { label: string; expanded?: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-label={label} title={label} aria-expanded={expanded} onClick={onClick}
+      className="grid size-8 cursor-pointer place-items-center rounded-lg text-hud-text/75 outline-none hover:bg-white/10 hover:text-hud-light focus-visible:ring-1 focus-visible:ring-hud-cyan aria-expanded:bg-white/12">
+      {children}
+    </button>
   );
 }
 

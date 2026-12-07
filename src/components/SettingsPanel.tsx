@@ -249,7 +249,7 @@ function PanelBody({
         />
         <SwitchRow
           label="Barra superior"
-          hint="Atalhos das janelas, status, pomodoro, bateria e relógio no topo, estilo Waybar"
+          hint="Atalhos das janelas, status, Pomodoro e música no topo"
           checked={settings.taskbar}
           onChange={() => onChange((current) => ({ ...current, taskbar: !current.taskbar }))}
         />
@@ -297,7 +297,8 @@ function PanelBody({
         />
         <p className="text-xs leading-relaxed text-hud-text/60">
           {ASSISTANT_MODELS.find((model) => model.value === settings.assistantModel)?.hint}. O Claude Code que responde ao clicar no
-          núcleo, às perguntas por voz e aos atalhos (“pesquisa sobre…”, “bom dia”).
+          núcleo, às perguntas por voz e aos atalhos (“pesquisa sobre…”, “bom dia”) usa este modelo quando selecionado na inicialização.
+          O modelo do Codex é escolhido no menu de boot.
         </p>
         <label className="block">
           <span className="mb-1 block text-xs text-hud-text/60">Como ele te chama</span>
@@ -511,7 +512,7 @@ function CleanupRow({ onClean }: { onClean: () => Promise<string> }) {
         <div>
           <div className="text-sm text-hud-text">Limpeza de memória</div>
           <div className="text-xs leading-relaxed text-hud-text/50">
-            Garbage collector: encerra o Claude Code parado e devolve a RAM dele. Ele volta na próxima pergunta, na mesma conversa. Por voz: “limpa a memória”.
+            Garbage collector: encerra o assistente ocioso e devolve a RAM dele. Ele volta na próxima pergunta, na mesma conversa. Por voz: “limpa a memória”.
           </div>
         </div>
         <ActionButton label={cleaning ? "Limpando…" : "Limpar memória"} disabled={cleaning} onClick={clean} />

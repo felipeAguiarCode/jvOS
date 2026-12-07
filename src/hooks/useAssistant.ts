@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { splitAgentAnswer } from "../lib/agentFollowUps";
+import type { Provider } from "../lib/assistantChoice";
 import {
   ASSISTANT_KEY,
   assistantBackend,
@@ -18,6 +20,7 @@ import {
   type ConversationStore,
 } from "../lib/assistant";
 import { readJson, useStoredState } from "../lib/storage";
+import { agentNoteBody, CLEAR_COMMAND } from "../lib/agentCommands";
 import { MODEL_MISSING, type EngineState, type Heard } from "./useVoiceAssistant";
 
 /** What the core is doing in the conversation. */
@@ -40,6 +43,7 @@ export interface AssistantTurn {
   steps: string[];
   /** The files written so far. */
   files: string[];
+  attachments?: string[];
   /** The files read so far (the notes consulted). */
   sources: string[];
   done: boolean;
@@ -47,7 +51,8 @@ export interface AssistantTurn {
   cancelled: boolean;
 }
 
-interface AssistantOptions {
+export interface AssistantOptions {
+  provider: Provider | null;
   /** The desktop app's voice engine, for the core's microphone; null in a browser. */
   voice: {
     state: EngineState;
@@ -60,6 +65,8 @@ interface AssistantOptions {
   onModelMissing: () => void;
   /** A file JARVIS is writing (a note, an agent): its content so far, then `done`. */
   onFile?: (file: { path: string; content: string | null; done: boolean }) => void;
+  warmWhileIdle?: boolean;
+  notesMode?: boolean;
 }
 
 /** A shorter press on the core is a click (it toggles); a longer one is push-to-talk. */
@@ -94,8 +101,11 @@ const placeOf = (conversation: Conversation) => ({ conversationId: conversation.
  * own Claude Code process and session: several are answered at once (`MAX_ANSWERING`), one
  * answer at a time in each.
  */
-export function useAssistant({ voice, notify, onModelMissing, onFile }: AssistantOptions) {
-  const backend = useMemo(assistantBackend, []);
+export function useAssistant({ provider, voice, notify, onModelMissing, onFile, warmWhileIdle = true, notesMode = false }: AssistantOptions) {
+  const availableBackend = useMemo(assistantBackend, []);
+  const backend = provider ? availableBackend : null;
+  const sessionOf = useCallback((conversation: Conversation) =>
+    provider === "codex" ? conversation.codexThreadId ?? null : conversation.sessionId, [provider]);
   // Before the conversations there was a single history (`jarvis.assistant`): it becomes them, once.
   const [initial] = useState(() => migrateMemory(readJson(ASSISTANT_KEY, parseMemory)));
   const [store, setStore] = useStoredState(CONVERSATIONS_KEY, initial, parseConversations);
@@ -136,12 +146,42 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
   }, []);
 
   /** Starts a conversation's Claude Code ahead of the question, on its session. */
-  const warm = useCallback((conversation: Conversation) => backend?.warm(conversation.sessionId, placeOf(conversation)).catch(() => undefined), [backend]);
+  const warm = useCallback((conversation: Conversation) => {
+    if (warmWhileIdle) return backend?.warm(sessionOf(conversation), { ...placeOf(conversation), notesMode }).catch(() => undefined);
+  }, [backend, sessionOf, warmWhileIdle, notesMode]);
 
   // Claude Code starts with JARVIS (~2 s saved on the first question), on the conversation it left.
   useEffect(() => {
     void warm(latest.current.active);
   }, [warm]);
+
+  const forget = useCallback(
+    (conversation: Conversation) => {
+      const report = (error: unknown) => latest.current.notify(String(error), "error");
+      if (conversation.sessionId) void backend?.forget(conversation.sessionId, "claude").catch(report);
+      if (conversation.codexThreadId) void backend?.forget(conversation.codexThreadId, "codex").catch(report);
+    },
+    [backend],
+  );
+
+  /** Keep the conversation open, with no history or provider session to resume. */
+  const clearAgentHistory = useCallback(() => {
+    const { active: current, answering } = latest.current;
+    if (answering.includes(current.id)) return false;
+    const fresh = {
+      ...newConversation(Date.now(), current.agent),
+      id: current.id,
+      createdAt: current.createdAt,
+      ...(current.renamed ? { title: current.title, renamed: true } : {}),
+    };
+    forget(current);
+    dropTurn(current.id);
+    setStore((before) => ({
+      ...before,
+      conversations: before.conversations.map((item) => item.id === current.id ? fresh : item),
+    }));
+    return true;
+  }, [dropTurn, forget, setStore]);
 
   /**
    * Asks, in the conversation on screen. `question` is what the user said (shown, kept in the
@@ -149,16 +189,27 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
    * around those words).
    */
   const ask = useCallback(
-    (question: string, prompt?: string) => {
+    (question: string, prompt?: string, attachments?: string[], compact?: boolean) => {
       const text = question.trim();
-      if (!text) return;
-      if (!backend) return latest.current.notify("Disponível no app desktop");
+      if (!text) return false;
+      if (!backend) {
+        latest.current.notify("Disponível no app desktop");
+        return false;
+      }
       // Where it was asked: the answer lands there, whatever is on screen when it ends.
       const conversation = latest.current.active;
+      const isNote = !!conversation.agent && agentNoteBody(question) !== undefined;
       const conversationId = conversation.id;
       const there = latest.current.turns[conversationId];
-      if (there && !there.done) return latest.current.notify("Ainda estou respondendo", "error");
-      if (latest.current.answering.length >= MAX_ANSWERING) return latest.current.notify(TOO_MANY, "error");
+      if (there && !there.done) {
+        latest.current.notify("Ainda estou respondendo", "error");
+        return false;
+      }
+      if (conversation.agent && text === CLEAR_COMMAND && !attachments?.length) return clearAgentHistory();
+      if (latest.current.answering.length >= MAX_ANSWERING) {
+        latest.current.notify(TOO_MANY, "error");
+        return false;
+      }
       const id = Date.now();
       let streamed = "";
       const steps: string[] = [];
@@ -172,12 +223,14 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
       const show = () => {
         window.clearTimeout(pending);
         pending = 0;
-        patchTurn(conversationId, id, (current) => ({ ...current, text: streamed, tool: null }));
+        const visible = conversation.agent ? splitAgentAnswer(streamed).answer : streamed;
+        patchTurn(conversationId, id, (current) => ({ ...current, text: visible, tool: null }));
       };
       /** `lost`: the session is gone, the next question starts a new one. */
-      const finish = (answer: string, error: string | null, cancelled: boolean, lost = false) => {
+      const finish = (output: string, error: string | null, cancelled: boolean, lost = false) => {
         window.clearTimeout(pending);
         pending = 0;
+        const { answer, followUp } = conversation.agent ? splitAgentAnswer(output) : { answer: output, followUp: undefined };
         // Out of sight (another conversation on screen): nothing to show there, the conversation
         // is marked instead and the user is told.
         const seen = latest.current.active.id === conversationId;
@@ -188,10 +241,12 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
           at: id,
           question: text,
           answer,
+          ...(followUp && !error && !cancelled ? { followUp } : {}),
           ...(error ? { error } : {}),
           ...(cancelled ? { cancelled } : {}),
           ...(steps.length ? { steps: [...steps] } : {}),
           ...(files.length ? { files: [...files] } : {}),
+          ...(attachments?.length ? { attachments: [...attachments] } : {}),
           ...(sources.length ? { sources: [...sources] } : {}),
         };
         const kept = latest.current.store.conversations.find((item) => item.id === conversationId);
@@ -204,7 +259,7 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
           ),
         }));
       };
-      setTurns((current) => ({ ...current, [conversationId]: { id, conversationId, question: text, text: "", tool: null, steps: [], files: [], sources: [], done: false, error: null, cancelled: false } }));
+      setTurns((current) => ({ ...current, [conversationId]: { id, conversationId, question: text, text: "", tool: null, steps: [], files: [], attachments, sources: [], done: false, error: null, cancelled: false } }));
       // Named and moved to the top as it is asked: a long first answer is not a "Nova conversa" meanwhile.
       setStore((current) => ({
         ...current,
@@ -214,15 +269,17 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
       }));
       backend
         .ask(
-          prompt?.trim() || text,
-          conversation.sessionId,
+          isNote ? question.trimStart() : prompt?.trim() || text,
+          sessionOf(conversation),
           (event) => {
             switch (event.event) {
               case "session":
                 started = true;
                 setStore((current) => ({
                   ...current,
-                  conversations: current.conversations.map((item) => (item.id === conversationId && item.sessionId !== event.id ? { ...item, sessionId: event.id } : item)),
+                  conversations: current.conversations.map((item) => item.id === conversationId && sessionOf(item) !== event.id
+                    ? { ...item, ...(provider === "codex" ? { codexThreadId: event.id } : { sessionId: event.id }) }
+                    : item),
                 }));
                 break;
               case "delta":
@@ -232,7 +289,7 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
               case "tool":
                 // The text before the tool shows first, as it was said.
                 if (pending) show();
-                if (steps[steps.length - 1] !== event.name) steps.push(event.name);
+                if (conversation.agent || steps[steps.length - 1] !== event.name) steps.push(event.name);
                 patchTurn(conversationId, id, (current) => ({ ...current, tool: event.name, steps: [...steps] }));
                 break;
               case "source":
@@ -242,7 +299,7 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
                 }
                 break;
               case "file":
-                latest.current.onFile?.(event);
+                if (!isNote) latest.current.onFile?.(event);
                 if (event.done && !files.includes(event.path)) {
                   files.push(event.path);
                   patchTurn(conversationId, id, (current) => ({ ...current, files: [...files] }));
@@ -251,15 +308,16 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
               case "done":
                 // Cancelled: what was already shown is what was said. Failed before Claude Code
                 // announced a session (e.g. one that could not be resumed): that session is gone.
-                finish(event.cancelled ? streamed : event.text || streamed, event.error, event.cancelled, event.error !== null && !started);
+                finish(event.cancelled ? streamed : event.text || streamed, event.error, event.cancelled, provider === "claude" && event.error !== null && !started);
                 break;
             }
           },
-          placeOf(conversation),
+          { ...placeOf(conversation), attachments, compact, notesMode },
         )
         .catch((error: unknown) => finish("", String(error), false));
+      return true;
     },
-    [backend, setStore, patchTurn, dropTurn],
+    [backend, setStore, patchTurn, dropTurn, provider, sessionOf, notesMode, clearAgentHistory],
   );
 
   /**
@@ -369,7 +427,7 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
   // The engine failed (or was turned off) under the question.
   const voiceState = voice?.state;
   useEffect(() => {
-    if (voiceState === "error") {
+    if (voiceState === "error" || !voiceState) {
       setRecording(false);
       setTranscribing(false);
     } else if (voiceState === "off") {
@@ -402,14 +460,6 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [showing, cancel, dismiss]);
 
-  /** Claude Code's transcript of a conversation that is gone goes to the Recycle Bin. */
-  const forget = useCallback(
-    (sessionId: string | null) => {
-      if (sessionId) void backend?.forget(sessionId).catch((error: unknown) => latest.current.notify(String(error), "error"));
-    },
-    [backend],
-  );
-
   /**
    * "Nova conversa": an empty conversation becomes the one on screen (an empty one already
    * there, with the same one answering, is used again); its first question starts another Claude
@@ -417,10 +467,10 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
    * progress elsewhere go on.
    */
   const create = useCallback(
-    (agent?: string) => {
+    (agent?: string, prewarm = true) => {
       const { store, active: current, answering } = latest.current;
       // Empty: nothing asked in it yet (one waiting for its first answer is not).
-      const unused = (item: Conversation) => item.items.length === 0 && item.sessionId === null && item.agent === agent && !answering.includes(item.id);
+      const unused = (item: Conversation) => item.items.length === 0 && item.sessionId === null && !item.codexThreadId && item.agent === agent && !answering.includes(item.id);
       if (unused(current)) return current.id;
       // An empty one of this agent's, left behind earlier, is used again too.
       const empty = store.conversations.find(unused);
@@ -428,13 +478,13 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
       // Over the limit, the oldest one not on screen goes, with its session.
       const others = [...store.conversations].sort((a, b) => a.updatedAt - b.updatedAt);
       const dropped = !empty && store.conversations.length >= MAX_CONVERSATIONS ? others.find((item) => item.id !== current.id) : undefined;
-      if (dropped) forget(dropped.sessionId);
+      if (dropped) forget(dropped);
       dropTurn(current.id, (shown) => shown.done);
       setStore((before) => ({
         activeId: conversation.id,
         conversations: empty ? before.conversations : [...before.conversations.filter((item) => item.id !== dropped?.id), conversation],
       }));
-      void warm(conversation);
+      if (prewarm) void warm(conversation);
       return conversation.id;
     },
     [forget, setStore, warm, dropTurn],
@@ -442,14 +492,14 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
 
   /** Another conversation on screen (read, from now on); Claude Code gets ready on its session. */
   const select = useCallback(
-    (id: string) => {
+    (id: string, prewarm = true) => {
       const { store, active: current } = latest.current;
       const conversation = store.conversations.find((item) => item.id === id);
       if (!conversation || id === store.activeId) return;
       // What was shown of the one left behind has been read.
       dropTurn(current.id, (shown) => shown.done);
       setStore((before) => ({ activeId: id, conversations: before.conversations.map((item) => (item.id === id && item.unread ? { ...item, unread: undefined } : item)) }));
-      void warm(conversation);
+      if (prewarm) void warm(conversation);
     },
     [setStore, warm, dropTurn],
   );
@@ -476,10 +526,10 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
         void backend
           ?.cancel(id)
           .catch(() => undefined)
-          .then(() => forget(conversation.sessionId));
+          .then(() => forget(conversation));
       } else {
         // Its idle process, if it is the warm one, goes with the session.
-        forget(conversation.sessionId);
+        forget(conversation);
       }
       dropTurn(id);
       setStore((current) => {
@@ -506,7 +556,7 @@ export function useAssistant({ voice, notify, onModelMissing, onFile }: Assistan
   /** "Nova conversa", with JARVIS. */
   const reset = useCallback(() => void create(), [create]);
   /** A conversation with one of the agents: its empty one, or a new one. */
-  const startWith = useCallback((agent: string) => create(agent), [create]);
+  const startWith = useCallback((agent: string, prewarm = true) => create(agent, prewarm), [create]);
 
   return {
     available: backend !== null,

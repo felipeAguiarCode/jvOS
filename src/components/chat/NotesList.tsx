@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, CopyMinus, FilePlus, FolderOpen, FolderPlus, Pencil, RotateCw, Search, Trash2, Waypoints } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { BrainCircuit, CopyMinus, FilePlus, Folder, FolderOpen, FolderPlus, Pencil, RotateCw, Search, Trash2 } from "lucide-react";
 import type { Notes } from "../../hooks/useNotes";
-import { noteFolder, noteRows, TITLE_LENGTH } from "../../lib/notesArea";
+import { noteFolder, noteRows, noteTitle, TITLE_LENGTH } from "../../lib/notesArea";
 
 interface NotesListProps {
   notes: Notes;
@@ -15,6 +15,7 @@ interface NotesListProps {
    * deleted): what is open follows it.
    */
   onMoved: (from: string, to: string | null) => void;
+  beforeMove: (from: string) => Promise<void>;
   /** The search, kept outside: a tag clicked in a note or in the graph fills it. */
   query: string;
   onQuery: (query: string) => void;
@@ -28,8 +29,8 @@ interface NotesListProps {
 
 type Kind = "note" | "folder";
 type Menu = { kind: Kind; path: string; x: number; y: number; confirming?: boolean };
-/** A note held by the pointer: only once it has travelled is it being dragged (`over`: the folder it would land in, or null). */
-type Drag = { path: string; title: string; x: number; y: number; over: string | null };
+/** A row held by the pointer: only once it has travelled is it being dragged. */
+type Drag = { kind: Kind; path: string; title: string; x: number; y: number; over: string | null };
 
 /** A press that travels less than this is a click on the note, not a drag. */
 const DRAG_PX = 5;
@@ -43,24 +44,52 @@ const NAME_FIELD = "min-w-0 flex-1 rounded bg-chat-field px-1.5 py-0.5 text-[13p
 /**
  * The notes of `Documentos\JARVIS\Notas` as a code editor's explorer, in the manner of the
  * Origamid Next theme: an upper-case header with thin action icons, folders that fold with only a
- * chevron, each note marked by a short coloured dash, a search across all of it, and the
- * right-click menu of each. A note is dragged to another folder, and a note or a folder is renamed
+ * folder icon, each note marked by a short coloured dash, a search across all of it, and the
+ * right-click menu of each. Notes and folders can be dragged to a new location and renamed
  * where it is (the menu, or a double click).
  */
-export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQuery, closed, onClosed, graph, onGraph }: NotesListProps) {
+export function NotesList({ notes, path, onOpen, onCreate, onMoved, beforeMove, query, onQuery, closed, onClosed, graph, onGraph }: NotesListProps) {
   const rows = useMemo(() => noteRows(notes.notes, notes.folders, closed, query), [notes.notes, notes.folders, closed, query]);
   const ready = notes.status === "ready";
   const searching = query.trim() !== "";
   /** Where "Nova nota" and "Nova pasta" make theirs: beside the note that is open. */
   const here = path ? noteFolder(path) : "";
   const [menu, setMenu] = useState<Menu | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const deleteTitle = useId();
   /** A note or a folder whose name is being typed. */
   const [naming, setNaming] = useState<{ kind: Kind; path: string; name: string } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   /** The press a drag may come from, and the click to swallow once one has ended. */
-  const held = useRef<{ path: string; title: string; x: number; y: number; dragging: boolean } | null>(null);
+  const held = useRef<(Omit<Drag, "over"> & { dragging: boolean }) | null>(null);
   const swallow = useRef(false);
+
+  useEffect(() => {
+    if (deleting === null) return;
+    const dialog = deleteDialog.current;
+    dialog?.showModal();
+    return () => dialog?.close();
+  }, [deleting]);
+
+  async function removeNote() {
+    if (deleting === null || removing) return;
+    setRemoving(true);
+    setDeleteError("");
+    try {
+      await beforeMove(deleting);
+      await notes.remove(deleting);
+      onMoved(deleting, null);
+      setDeleting(null);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setRemoving(false);
+    }
+  }
 
   useEffect(() => {
     if (!menu) return;
@@ -138,16 +167,47 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
 
   // A note dragged to another folder, with the pointer (HTML's own drag and drop does not reach a
   // Tauri window on Windows). The folder under the pointer is the one of the row there.
-  const folderAt = (x: number, y: number) => document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop]")?.dataset.drop ?? null;
-  const drop = (from: string, folder: string) => {
+  const folderAt = (press: Omit<Drag, "over">, x: number, y: number) => {
+    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop]")?.dataset.drop ?? null;
+    if (press.kind !== "folder" || target === null) return target;
+    return target === press.path || target.startsWith(`${press.path}/`) ? null : target;
+  };
+  const drop = (kind: Kind, from: string, folder: string) => {
     if (noteFolder(from) === folder) return;
     setProblem(null);
-    void notes.move(from, folder).then((result) => {
+    void beforeMove(from).then(() => notes.move(from, folder, kind)).then((result) => {
       if (!result.ok) return setProblem(result.reason);
-      if (folder) unfold(folder);
+      const folders = kind === "folder"
+        ? closed.map((item) => item === from || item.startsWith(`${from}/`) ? result.path + item.slice(from.length) : item)
+        : closed;
+      onClosed(folder ? folders.filter((item) => item !== folder && !folder.startsWith(`${item}/`)) : folders);
       onMoved(from, result.path);
     }, fail);
   };
+  const dragHandlers = (kind: Kind, path: string, title: string) => ({
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (event.button !== 0 || searching || !ready) return;
+      swallow.current = false;
+      held.current = { kind, path, title, x: event.clientX, y: event.clientY, dragging: false };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    },
+    onPointerMove: (event: React.PointerEvent<HTMLButtonElement>) => {
+      const press = held.current;
+      if (!press || (!press.dragging && Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_PX)) return;
+      press.dragging = true;
+      setDrag({ ...press, x: event.clientX, y: event.clientY, over: folderAt(press, event.clientX, event.clientY) });
+    },
+    onPointerUp: (event: React.PointerEvent<HTMLButtonElement>) => {
+      const press = held.current;
+      held.current = null;
+      if (!press?.dragging) return;
+      swallow.current = true;
+      setDrag(null);
+      const target = folderAt(press, event.clientX, event.clientY);
+      if (target !== null) drop(press.kind, press.path, target);
+    },
+    onPointerCancel: () => { held.current = null; setDrag(null); },
+  });
   useEffect(() => {
     if (!drag) return;
     // Esc lets go of it, moving nothing.
@@ -195,8 +255,8 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
         </label>
         <button
           type="button"
-          aria-label="Grafo"
-          title="Grafo das notas"
+          aria-label="Trilhar rede"
+          title="Trilhar rede"
           aria-pressed={graph}
           disabled={!ready}
           onClick={() => onGraph(!graph)}
@@ -204,7 +264,7 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
             graph ? "bg-hud-cyan/15 text-hud-light" : "text-hud-text/60 hover:bg-hud-cyan/10 hover:text-hud-light"
           }`}
         >
-          <Waypoints size={15} strokeWidth={1.7} />
+          <BrainCircuit size={17} strokeWidth={1.7} />
         </button>
       </div>
       {/* The empty room of the list is the notes folder itself: a note let go there goes to the root. */}
@@ -217,6 +277,7 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
         {rows.map((row) => {
           const indent = 8 + row.depth * 14;
           if (row.kind === "folder") {
+            const FolderIcon = row.open ? FolderOpen : Folder;
             // The folder a note let go here lands in; lit while one is over it or over anything in it.
             const over = drag?.over != null && drag.over !== "" && (drag.over === row.path || row.path.startsWith(`${drag.over}/`));
             return (
@@ -227,8 +288,9 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
                 data-drop={row.path}
                 data-open={row.open || undefined}
                 data-over={drag?.over === row.path || undefined}
+                data-dragged={drag?.path === row.path || undefined}
                 onContextMenu={(event) => openMenu(event, "folder", row.path)}
-                className={`${ROW} ${over ? "bg-hud-cyan/10" : ""}`}
+                className={`${ROW} ${over ? "bg-hud-cyan/10" : ""} ${drag?.path === row.path ? "opacity-45" : ""}`}
               >
                 {naming?.kind === "folder" && naming.path === row.path ? (
                   <form
@@ -239,7 +301,7 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
                       rename();
                     }}
                   >
-                    <ChevronRight aria-hidden size={15} strokeWidth={1.6} className="shrink-0 text-hud-text/45" />
+                    <FolderIcon aria-hidden size={15} strokeWidth={1.6} className="shrink-0 text-hud-text/45" />
                     {nameField("Nome da pasta")}
                   </form>
                 ) : (
@@ -247,11 +309,15 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
                     type="button"
                     style={{ paddingLeft: indent }}
                     aria-expanded={row.open}
-                    onClick={() => toggle(row.path)}
+                    onClick={() => {
+                      if (swallow.current) return void (swallow.current = false);
+                      toggle(row.path);
+                    }}
                     onDoubleClick={() => startNaming("folder", row.path)}
-                    className="flex h-7 w-full cursor-pointer items-center gap-1.5 rounded-md pr-2 text-left outline-none hover:bg-hud-light/5 focus-visible:ring-1 focus-visible:ring-hud-light/50"
+                    {...dragHandlers("folder", row.path, row.name)}
+                    className="flex h-7 w-full cursor-pointer touch-none items-center gap-1.5 rounded-md pr-2 text-left outline-none hover:bg-hud-light/5 focus-visible:ring-1 focus-visible:ring-hud-light/50"
                   >
-                    <ChevronRight aria-hidden size={15} strokeWidth={1.6} className={`shrink-0 text-hud-text/60 transition-transform ${row.open ? "rotate-90" : ""}`} />
+                    <FolderIcon aria-hidden size={15} strokeWidth={1.6} className="shrink-0 text-hud-text/60" />
                     <span data-folder-name className="truncate text-[14px] text-hud-text/70">
                       {row.name}
                     </span>
@@ -299,32 +365,7 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
                     onOpen(note.path);
                   }}
                   onDoubleClick={() => startNaming("note", note.path)}
-                  onPointerDown={(event) => {
-                    if (event.button !== 0 || searching || !ready) return;
-                    swallow.current = false;
-                    held.current = { path: note.path, title: note.title, x: event.clientX, y: event.clientY, dragging: false };
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                  }}
-                  onPointerMove={(event) => {
-                    const press = held.current;
-                    if (!press) return;
-                    if (!press.dragging && Math.hypot(event.clientX - press.x, event.clientY - press.y) < DRAG_PX) return;
-                    press.dragging = true;
-                    setDrag({ path: press.path, title: press.title, x: event.clientX, y: event.clientY, over: folderAt(event.clientX, event.clientY) });
-                  }}
-                  onPointerUp={(event) => {
-                    const press = held.current;
-                    held.current = null;
-                    if (!press?.dragging) return;
-                    swallow.current = true;
-                    setDrag(null);
-                    const target = folderAt(event.clientX, event.clientY);
-                    if (target !== null) drop(press.path, target);
-                  }}
-                  onPointerCancel={() => {
-                    held.current = null;
-                    setDrag(null);
-                  }}
+                  {...dragHandlers("note", note.path, note.title)}
                   className={`flex h-7 w-full cursor-pointer touch-none items-center gap-1.5 rounded-md pr-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-hud-light/50 ${active ? "bg-chat-active" : "hover:bg-hud-light/5"}`}
                 >
                   {/* The file's mark: a short dash in the colour of its kind (Markdown, here). */}
@@ -355,7 +396,8 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
           style={{ left: drag.x + 12, top: drag.y + 10 }}
           className="pointer-events-none fixed z-50 flex max-w-[220px] items-center gap-1.5 rounded-md border border-hud-line/50 bg-hud-panel px-2 py-1 text-[13px] text-hud-light shadow-xl"
         >
-          <span className="h-[3px] w-2 shrink-0 rounded-[1px] bg-hud-cyan" />
+          {drag.kind === "folder" ? <Folder size={14} className="shrink-0 text-hud-cyan" />
+            : <span className="h-[3px] w-2 shrink-0 rounded-[1px] bg-hud-cyan" />}
           <span className="truncate">{drag.title}</span>
         </div>
       )}
@@ -366,7 +408,7 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
           data-testid="note-menu"
           onPointerDown={(event) => event.stopPropagation()}
           onContextMenu={(event) => event.preventDefault()}
-          style={{ left: Math.min(menu.x, window.innerWidth - 216), top: Math.min(menu.y, window.innerHeight - (menu.kind === "folder" ? 190 : 90)) }}
+          style={{ left: Math.min(menu.x, window.innerWidth - 216), top: Math.min(menu.y, window.innerHeight - (menu.kind === "folder" ? 190 : 120)) }}
           className="fixed z-50 w-52 rounded-xl border border-hud-line/50 bg-hud-panel p-1 shadow-xl"
         >
           {menu.kind === "folder" && (
@@ -424,7 +466,16 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
             <FolderOpen aria-hidden size={14} strokeWidth={1.8} className="text-hud-cyan" />
             Abrir no Explorer
           </button>
-          {menu.kind === "folder" && (
+          {menu.kind === "note" ? (
+            <button type="button" role="menuitem" onClick={() => {
+              setDeleteError("");
+              setDeleting(menu.path);
+              setMenu(null);
+            }} className={MENU_ITEM}>
+              <Trash2 aria-hidden size={14} strokeWidth={1.8} className="text-hud-alert" />
+              Excluir nota
+            </button>
+          ) : (
             <button
               type="button"
               role="menuitem"
@@ -444,6 +495,26 @@ export function NotesList({ notes, path, onOpen, onCreate, onMoved, query, onQue
             </button>
           )}
         </div>
+      )}
+      {deleting !== null && (
+        <dialog ref={deleteDialog} aria-labelledby={deleteTitle}
+          onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
+          onCancel={(event) => {
+          event.preventDefault();
+          if (!removing) setDeleting(null);
+        }} className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-hud-line/50 bg-hud-panel p-5 text-hud-light shadow-2xl backdrop:bg-black/65">
+          <h2 id={deleteTitle} className="break-words text-lg font-semibold">Excluir “{noteTitle(deleting)}”?</h2>
+          <p className="mt-2 text-sm text-hud-text/75">A nota será enviada para a Lixeira.</p>
+          {deleteError && <p role="alert" className="mt-2 text-sm text-hud-alert">{deleteError}</p>}
+          <div className="mt-5 flex justify-end gap-2">
+            <button type="button" autoFocus disabled={removing} onClick={() => setDeleting(null)}
+              className="cursor-pointer rounded-full bg-white/8 px-4 py-2 text-sm hover:bg-white/15 disabled:opacity-50">Cancelar</button>
+            <button type="button" disabled={removing} onClick={() => void removeNote()}
+              className="cursor-pointer rounded-full bg-hud-alert px-4 py-2 text-sm font-semibold text-hud-void hover:brightness-110 disabled:opacity-50">
+              {removing ? "Excluindo…" : "Excluir nota"}
+            </button>
+          </div>
+        </dialog>
       )}
     </>
   );

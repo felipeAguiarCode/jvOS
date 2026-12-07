@@ -62,6 +62,29 @@ pub fn launch(command_line: &str) -> Result<(), String> {
     command.spawn().map(|_| ()).map_err(|error| format!("Falha ao abrir: {error}"))
 }
 
+/// Opens a URL through its OS association, with the URL as a single literal parameter.
+#[cfg(windows)]
+pub fn open_url(url: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+
+    if !is_url(url) || url.chars().any(|ch| ch.is_whitespace() || ch.is_control() || ch == '"') {
+        return Err("Só abro endereços http ou https válidos.".into());
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(window: isize, operation: *const u16, file: *const u16, parameters: *const u16, directory: *const u16, show: i32) -> isize;
+    }
+    let target: Vec<u16> = std::ffi::OsStr::new(url).encode_wide().chain([0]).collect();
+    let result = unsafe { ShellExecuteW(0, null(), target.as_ptr(), null(), null(), 1) };
+    if result > 32 { Ok(()) } else { Err("Não consegui abrir o endereço no navegador.".into()) }
+}
+
+#[cfg(not(windows))]
+pub fn open_url(_url: &str) -> Result<(), String> {
+    Err("A abertura de endereços está disponível no app Windows.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

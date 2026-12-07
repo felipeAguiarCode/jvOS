@@ -23,7 +23,7 @@ Especificação no formato inspirado no GitHub Spec Kit, com seções de desenho
 
 A dock é a barra de ícones na base da tela, sem painel e com reflexo, no estilo Nexus. Ela tem Voice, Browser, VS Code, Terminal, Widgets, Apps, Claude Code e Settings, e é o ponto de partida do mouse. Também é onde o sistema "fala" em avisos curtos: "Abrindo Relógio", "Disponível no app desktop", alarmes e erros.
 
-A barra superior é uma faixa de 28 px no estilo Waybar. Mostra a busca, o microfone, as janelas abertas, o título da janela em foco, o Pomodoro, a música, a bateria, a qualidade e a data e hora. Ela vem ligada por padrão e pode ser desligada.
+A barra superior é uma faixa de 28 px no estilo Waybar. Mostra a busca, o microfone, as janelas abertas, o título da janela em foco, o Pomodoro, a música e a qualidade. Ela vem ligada por padrão e pode ser desligada. Bateria e Relógio podem ser abertos como widgets.
 
 As duas entram depois do boot. As partes vazias da barra arrastam a janela nativa.
 
@@ -33,7 +33,6 @@ As duas entram depois do boot. As partes vazias da barra arrastam a janela nativ
 | Clique em VS Code | O programa abre, e a dock diz "Abrindo…" ou o erro | Rust (`launch_app`); no navegador, "Disponível no app desktop" |
 | Clique em Widgets | O "Menu de widgets" abre acima do item | Local ([desktop-windows](../desktop-windows/spec.md)) |
 | Desligar "Mostrar a dock" | A dock some; os avisos aparecem num toast no rodapé | Local (`jarvis.dock`) |
-| Clique em "Data e hora" na barra | O Relógio abre ou vem para a frente | Local (`useDesktop.open`) |
 | Ligar "Qualidade gráfica" na aba "Barra superior" | O módulo aparece na barra na hora | Local (`jarvis.taskbar`) |
 
 ## Goals and Success Criteria
@@ -131,8 +130,8 @@ As duas entram depois do boot. As partes vazias da barra arrastam a janela nativ
 | RF-003 | Um aviso (`DockNotice`) DEVE ocupar o lugar da dica do item-alvo, com tom `info` ou `error`, e um novo substitui o anterior. | US1, US2 |
 | RF-004 | A ampliação DEVE seguir o ponteiro: escala 1,32 no ícone sob ele, 1,1 a 70 px e 1 a 150 px, com mola e elevação. | US1, US2 |
 | RF-005 | A luz de cada item DEVE refletir o estado: `active`, `loading`, `armed`, `selected`, `error`. O item Voice mostra `MicOff` em erro. | US1 |
-| RF-006 | A barra superior DEVE ter à esquerda "Buscar (/)", o botão do modo ("Modo chat" no desktop, "Modo desktop" no chat; fixo, sem módulo; [chat-mode](../chat-mode/spec.md) RF-002), Voz e as janelas abertas; no centro, o título da janela em foco; à direita, Pomodoro, Música, Bateria, Qualidade, "Data e hora" e "Configurações". | US3 |
-| RF-007 | Clicar num ícone de janela, no Pomodoro, na Bateria ou em "Data e hora" DEVE abrir a janela correspondente ou trazê-la para a frente. | US3 |
+| RF-006 | A barra superior DEVE ter à esquerda "Buscar (/)", o botão de modo, Voz e as janelas abertas. O título da janela em foco fica no centro. Pomodoro, Música, Qualidade e Configurações ficam à direita. | US3 |
+| RF-007 | Clicar num ícone de janela ou no Pomodoro DEVE abrir a janela correspondente ou trazê-la para a frente. | US3 |
 | RF-008 | Ligar ou desligar a barra DEVE ser um setting (`taskbar` em `settings.json`); os módulos DEVEM ser uma preferência local (`jarvis.taskbar`). | US3, US4 |
 | RF-009 | O relógio da barra DEVE atualizar só na virada de cada minuto (`useMinuteClock`) e parar com a janela oculta. | US3 |
 
@@ -150,7 +149,6 @@ As duas entram depois do boot. As partes vazias da barra arrastam a janela nativ
 - Um aviso por vez: 1,7 s para `info` e 3,2 s para `error`.
 - `jarvis.dock` e `jarvis.taskbar` com debounce de 250 ms; `taskbar` em `settings.json` com debounce de 450 ms.
 - Entrada da dock 0,6 s depois do boot, em 0,9 s; trocas seguintes em 0,35 s.
-- Bateria em alerta com 15% ou menos (`LOW_BATTERY`) e sem carregar.
 
 ## Acceptance Criteria
 
@@ -268,7 +266,7 @@ As duas entram depois do boot. As partes vazias da barra arrastam a janela nativ
 
 - **Given** os módulos padrão
 - **When** a barra aparece
-- **Then** a hora aparece sozinha (`HH:MM`) no módulo "Data e hora", o microfone aparece como ícone sem texto, e não há módulo de qualidade.
+- **Then** o microfone aparece como ícone sem texto. A qualidade gráfica pode ser ligada no menu avançado.
 
 ### AC-015 — Show the Open Windows
 
@@ -316,7 +314,7 @@ As duas entram depois do boot. As partes vazias da barra arrastam a janela nativ
 
 - **Given** a barra ligada
 - **When** o usuário liga "Data"
-- **Then** o módulo "Data e hora" deixa de ser só `HH:MM`, e `jarvis.taskbar` guarda o estado de cada módulo.
+- **Then** `jarvis.taskbar` guarda o estado de cada módulo.
 
 ### AC-021 — Find the Tab From the Search
 
@@ -410,13 +408,11 @@ A barra de status no topo, no estilo Waybar.
   - Existe só com `$barra` ligado e o boot terminado.
   - Cada módulo só aparece se estiver ligado em `$módulos` (RF-006).
   - Um botão por janela aberta, todos com `aria-pressed="true"`; o da janela em foco ganha fundo e ícone acesos (KL-003). O meio mostra o título da janela em foco; sem janela focada, fica vazio.
-  - Clicar num ícone de janela, no Pomodoro, na Bateria ou em "Data e hora" chama `open` da janela (RF-007).
+  - Clicar num ícone de janela ou no Pomodoro chama `open` da janela (RF-007).
   - O botão Voz só alterna a escuta. "Buscar (/)" abre a busca, "Configurações" abre o painel e "Qualidade gráfica (Ctrl+Shift+Q)" chama `cycle()`.
   - O Pomodoro aparece com a fase correndo ou com o tempo diferente da duração cheia, com o rótulo "Pomodoro: <fase>".
   - A Música aparece com algo carregado no jv_T4p3 ("Música: pausar" ou "Música: tocar"); o clique pausa ou retoma.
-  - A Bateria aparece quando a API responde (`useBattery` em `ready`), com "Bateria N%". Com 15% ou menos e sem carregar, fica em alerta.
   - O relógio atualiza na virada do minuto e para com a janela oculta (RF-009).
-  - "Data e hora" aparece se "Data" ou "Hora" estiver ligado. Só com "Hora", é `HH:MM`; com "Data", vem antes o dia da semana, o dia e o mês.
   - A barra e o espaço vazio do meio têm `data-tauri-drag-region`: no app, arrastam a janela nativa.
 - **Layout:**
   - Um `nav` "Barra superior" de 28 px (`h-7`) no topo, na largura da tela, em `z-[22]`, acima das janelas e de um app maximizado.
@@ -427,7 +423,7 @@ A barra de status no topo, no estilo Waybar.
   - Fundo `bg-hud-panel/94`, sem `backdrop-filter` (ela fica sobre a tela toda, e o desfoque seria refeito a cada quadro do núcleo), e borda inferior `hud-line/40`; texto `font-mono` 11 px em `text-hud-text/80`.
   - Botões e módulos acendem em `bg-hud-cyan/10` no hover; a janela focada tem fundo `hud-cyan/[0.12]`, ícone em `text-hud-light` e traço `bg-hud-light`; as outras, ícone `text-hud-text/70` e traço `hud-line/70`.
   - O microfone fica em `text-hud-light` escutando, `text-hud-text/50` desligado e `MicOff` em `text-hud-alert` com erro.
-  - Tons dos módulos: `text-hud-light` (relógio, Pomodoro correndo, música tocando), `text-hud-text/55` (pausado) e `text-hud-alert` (bateria fraca). O título em `text-hud-text/55`; a data em `text-hud-text/60`; números tabulares.
+  - O Pomodoro em andamento e a música tocando usam `text-hud-light`. Quando pausados, usam `text-hud-text/55`. O título usa `text-hud-text/55`.
   - A barra entra descendo 28 px em 0,3 s e sai em 0,15 s.
 
 ### Dock Tab (Advanced Menu)
@@ -447,10 +443,10 @@ Onde o usuário liga a barra e escolhe os módulos.
 
 - **Behavior:**
   - "Mostrar a barra superior" ("Barra no topo da tela, estilo Waybar; as partes vazias arrastam a janela") troca `$barra`.
-  - A seção "Módulos" tem os 9 switches de `TASKBAR_MODULES`: "Janelas abertas", "Status da voz", "Título da janela", "Pomodoro", "Música", "Bateria", "Qualidade gráfica", "Data" e "Hora", cada um com a sua dica.
+  - A seção "Módulos" oferece Janelas abertas, Status da voz, Título da janela, Pomodoro, Música e Qualidade gráfica.
   - Com a barra ligada, o texto diz "Mudam na barra, ao vivo."; desligada, "Ligue a barra para ver os módulos.".
   - Enquanto os settings carregam, a aba mostra "Carregando…".
-  - O painel de Configurações também tem o switch "Barra superior", na seção Aparência ("Atalhos das janelas, status, pomodoro, bateria e relógio no topo, estilo Waybar").
+  - O painel de Configurações também tem o switch "Barra superior" na seção Aparência.
 - **Layout:** as seções "Barra superior" (um `SwitchRow`) e "Módulos" (o texto e um `SwitchRow` por módulo).
 - **Style:** o texto em `text-xs text-hud-text/55`; os controles do kit do Menu avançado.
 
@@ -553,13 +549,12 @@ Na abertura, a dock e os módulos voltam do `localStorage`, e a barra volta dos 
 | `src/lib/dock.ts` | `DockPrefs`, `parseDock`, `useDockPrefs` (`jarvis.dock`) |
 | `src/components/Taskbar.tsx` | Barra superior, `BarButton`, `Module`, `PomodoroModule`, `BatteryModule` |
 | `src/lib/taskbar.ts` | `TaskbarModules`, `TASKBAR_MODULES` (rótulo e dica), `parseModules`, `useTaskbarModules` (`jarvis.taskbar`) |
-| `src/hooks/useMinuteClock.ts` | Hora atualizada na virada do minuto, parada com `paused` |
 | `src/App.tsx` | `onDockSelect`, `LAUNCHABLE`, `armed`, `selected`, `voiceIndicator` e `voiceLabel`, migração `TASKBAR_MIGRATION`, lançador como popover |
 | `src/components/desktop/AdvancedMenu.tsx` | Abas "Barra superior" e "Dock" |
 | `src/components/SettingsPanel.tsx` | Switch "Barra superior" na seção Aparência |
 | `src/lib/commands.ts` | Comandos `taskbar`, `dock`, `launcher:widgets`, `launcher:apps` |
 
-`QuickDock` é só apresentação: o `App` diz o estado da voz, o aviso, o item selecionado, os itens `armed` e os popovers, e recebe `onSelect` e `onVoiceHold`. A ampliação usa `useMotionValue` e `useSpring` sobre a posição do mouse. `Taskbar` lê janelas, Pomodoro, música, bateria e relógio e chama de volta `onWindow`, `onVoice`, `onQuality`, `onSearch` e `onSettings`.
+`QuickDock` é só apresentação: o `App` diz o estado da voz, o aviso, o item selecionado, os itens `armed` e os popovers, e recebe `onSelect` e `onVoiceHold`. A ampliação usa `useMotionValue` e `useSpring` sobre a posição do mouse. `Taskbar` lê janelas, Pomodoro e música e chama de volta `onWindow`, `onVoice`, `onQuality`, `onSearch` e `onSettings`.
 
 ### Related Architecture Decisions
 
@@ -587,8 +582,7 @@ A dock e a barra não escutam eventos próprios: recebem tudo por props do `App`
 | `jarvis.dock` ou `jarvis.taskbar` ausentes ou ilegíveis | O padrão, campo a campo | `parseDock`, `parseModules` |
 | Settings ainda carregando | A aba "Barra superior" mostra "Carregando…"; a barra usa `taskbar: true` | `settings?.taskbar ?? true` |
 | Sem janela focada | O meio da barra fica vazio | AC-015 |
-| Pomodoro parado e cheio, nada carregado no jv_T4p3, API de bateria sem resposta | O módulo correspondente não aparece | `Taskbar` |
-| "Data" e "Hora" desligados | O módulo "Data e hora" some | `Taskbar` |
+| Pomodoro parado e cheio, nada carregado no jv_T4p3 | O módulo correspondente não aparece | `Taskbar` |
 | Um aviso novo com outro na tela | Substitui o anterior; há um só por vez | RF-003 |
 | O mesmo texto duas vezes seguidas | O aviso reaparece (chave nova) | `DockNotice.key` |
 | A dica e um aviso no mesmo item | A dica sai antes de o aviso entrar | `AnimatePresence mode="wait"` |
@@ -624,7 +618,6 @@ A dock e a barra não escutam eventos próprios: recebem tudo por props do `App`
 - [motion](../../foundation/vendor/motion/spec.md): molas da ampliação e `AnimatePresence`.
 - [lucide](../../foundation/vendor/lucide/spec.md): os ícones.
 - [Tauri](../../foundation/vendor/tauri/spec.md): `launch_app` e `data-tauri-drag-region`.
-- A API de bateria da WebView2 (`navigator.getBattery`).
 
 ## Test Strategy and Coverage
 
@@ -640,7 +633,7 @@ A dock e a barra não escutam eventos próprios: recebem tudo por props do `App`
 | `tests/voice.spec.ts` — "push-to-talk (the default) listens only while Voice or M is held" | Voice segurado, rótulos e `aria-pressed`, "Segure para falar" | AC-006 |
 | `tests/dock.spec.ts` — "the advanced menu's Dock tab turns the dock off; its notices still show, and it comes back" | Dock fora da árvore, `jarvis.dock.visible`, `dock-toast` no rodapé, busca sem lançadores, "Mostrar a dock" | AC-008, AC-009, AC-010, SC-002 |
 | `tests/dock.spec.ts` — "the icon magnification can be turned off" | Escala > 1,15 ligada e 1 desligada, `jarvis.dock.magnify` | AC-011 |
-| `tests/taskbar.spec.ts` — "the top bar is on by default, turns off and on in the settings and drives the windows" | Barra de 28 px por padrão, switch das Configurações, `HH:MM`, microfone sem texto, sem qualidade, botão da janela e título, meio vazio, "Data e hora" abre o Relógio, maximizado em y = 28, "Ocultar a barra superior" | AC-013 a AC-017, RF-007 |
+| `tests/taskbar.spec.ts` — "the top bar is on by default, turns off and on in the settings and drives the windows" | Barra de 28 px por padrão, switch das Configurações, microfone sem texto, janela maximizada em y = 28 e busca para ocultar a barra | AC-013 a AC-017, RF-007 |
 | `tests/taskbar.spec.ts` — "the advanced menu has a tab of its own for the top bar and its modules" | Aba, textos, módulos ao vivo, `jarvis.taskbar`, busca "modulos" | AC-018 a AC-021, SC-003 |
 | `src-tauri/src/settings.rs` — `missing_fields_fall_back_to_defaults` | `taskbar` ligado por padrão, e desligado persiste | AC-013 |
 
@@ -672,7 +665,7 @@ cargo test --lib missing_fields_fall_back_to_defaults
 | Os 9 switches da aba (AC-018) | Parcial: o teste usa quatro | Contar os `switch` da seção "Módulos" |
 | "barra superior" na busca (AC-021) | O teste usa "modulos" | Digitar "barra superior" e conferir a aba em segundo |
 | Migração `jarvis.migrations.taskbarOn` | Sem teste (só roda no app) | Verificação manual no app com `taskbar: false` salvo |
-| Bateria em alerta e módulos Pomodoro e Música | Sem teste na barra | Fakes de bateria e de música no modo web |
+| Módulos Pomodoro e Música | Sem teste na barra | Fakes de música no modo web |
 
 ## Implementation Plan
 
@@ -701,7 +694,7 @@ cargo test --lib missing_fields_fall_back_to_defaults
 
 ### Phase 4 — Top Bar (US3)
 
-- [x] T013 [US3] `Taskbar` com busca, voz, janelas, título, Pomodoro, música, bateria, qualidade, data/hora e Configurações — `src/components/Taskbar.tsx`
+- [x] T013 [US3] `Taskbar` com busca, voz, janelas, título, Pomodoro, música, qualidade e Configurações — `src/components/Taskbar.tsx`
 - [x] T014 [US3] Barra ligada por padrão (`taskbar: true` no Rust e no navegador) — `src-tauri/src/settings.rs`, `src/lib/settings.ts`
 - [x] T015 [US3] Migração única `jarvis.migrations.taskbarOn` — `src/App.tsx`
 - [x] T016 [P] [US3] Maximizado abaixo da barra (`maximizedArea`) — `src/lib/desktop.ts`

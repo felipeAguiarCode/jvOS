@@ -8,6 +8,10 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
+  optimizeDeps: {
+    // The floating pet loads on demand. Prebundle its native menu API so the first open stays in the same WebView.
+    include: ["@tauri-apps/api/dpi", "@tauri-apps/api/menu"],
+  },
 
   // Shown on the boot screen; npm sets it for every `npm run` script.
   define: { __APP_VERSION__: JSON.stringify(process.env.npm_package_version ?? "0.0.0") },

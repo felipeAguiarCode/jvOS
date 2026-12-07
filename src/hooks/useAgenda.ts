@@ -45,14 +45,16 @@ const alreadySaid = (event: AgendaEvent) => !event.time || alertAt(event) <= Dat
  * The user's agenda (the Agenda widget; JARVIS marks and reads it by voice), kept in
  * localStorage. An event with a time goes off `notify` minutes before it.
  */
-export function useAgenda(onDue: (event: AgendaEvent) => void) {
+export function useAgenda(onDue?: (event: AgendaEvent) => void) {
   const [events, setEvents] = useStoredState<AgendaEvent[]>(AGENDA_KEY, [], parseAgenda, 0);
   /** The day of the last event marked or moved, for the widget to show (`at` repeats a day). */
   const [focused, setFocused] = useState<{ date: string; at: number } | null>(null);
   const latest = useRef({ events, onDue });
   latest.current = { events, onDue };
+  const notify = !!onDue;
 
   useEffect(() => {
+    if (!notify) return;
     const waiting = events.filter((event) => event.time && !event.alerted);
     if (!waiting.length) return;
     const next = Math.min(...waiting.map(alertAt));
@@ -63,12 +65,12 @@ export function useAgenda(onDue: (event: AgendaEvent) => void) {
         if (!due.length) return;
         setEvents((current) => current.map((event) => (due.some((item) => item.id === event.id) ? { ...event, alerted: true } : event)));
         // Long gone (JARVIS was closed): marked, not said.
-        due.filter((event) => now - startOf(event) < STALE_MS).forEach((event) => latest.current.onDue(event));
+        due.filter((event) => now - startOf(event) < STALE_MS).forEach((event) => latest.current.onDue?.(event));
       },
       Math.min(MAX_DELAY, Math.max(0, next - Date.now())),
     );
     return () => window.clearTimeout(timer);
-  }, [events, setEvents]);
+  }, [notify, events, setEvents]);
 
   /** Marks one; returns it, or what is wrong. */
   const add = useCallback(

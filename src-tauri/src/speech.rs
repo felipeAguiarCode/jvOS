@@ -185,6 +185,10 @@ impl Speaker {
         Self { loaded: Mutex::new(None), threads }
     }
 
+    pub fn unload(&self) {
+        self.loaded.lock().unwrap().take();
+    }
+
     /// `text` spoken by `voice` at `speed` (1 = normal), as a 16-bit PCM WAV file.
     pub fn synthesize(&self, dir: &Path, voice: &str, text: &str, speed: f32) -> Result<Vec<u8>, String> {
         let voice = find_voice(voice).ok_or("Voz desconhecida")?;

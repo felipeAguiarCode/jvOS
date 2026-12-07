@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { ArrowUp, Mic, Square } from "lucide-react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { ArrowUp, Mic, Paperclip, Square, X } from "lucide-react";
 import type { CorePhase } from "../../hooks/useAssistant";
+import { MAX_AGENT_ATTACHMENTS, pickAgentAttachments } from "../../lib/agentArtifacts";
+import { baseName } from "../../lib/files";
+import { useAgentCommandMenu } from "./AgentCommandMenu";
 
 /** The field grows with the text up to this many lines. */
 const MAX_LINES = 6;
@@ -14,11 +17,17 @@ const MIC_LABEL: Record<CorePhase, string> = {
   answering: "Falar com o JARVIS",
 };
 
+export interface ChatComposerActions {
+  draftQuestion: (question: string) => void;
+}
+
 interface ChatComposerProps {
+  actionsRef?: Ref<ChatComposerActions>;
   /** The conversation on screen is the one being answered: the send button stops it. */
   answering: boolean;
   phase: CorePhase;
-  onSend: (text: string) => void;
+  canAttach?: boolean;
+  onSend: (text: string, attachments: string[]) => void;
   onStop: () => void;
   /** The core's microphone, by its two halves (a click toggles, a hold is push-to-talk). */
   onMicPress: () => void;
@@ -26,10 +35,25 @@ interface ChatComposerProps {
 }
 
 /** Where the question is written: Enter sends, Shift+Enter breaks the line, Esc stops the answer. */
-export function ChatComposer({ answering, phase, onSend, onStop, onMicPress, onMicRelease }: ChatComposerProps) {
+export function ChatComposer({ actionsRef, answering, phase, canAttach, onSend, onStop, onMicPress, onMicRelease }: ChatComposerProps) {
   const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [picking, setPicking] = useState(false);
+  const [attachmentError, setAttachmentError] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   const micBusy = phase === "listening" || phase === "transcribing";
+  const commands = useAgentCommandMenu(text, setText, !!canAttach && !answering);
+
+  useImperativeHandle(actionsRef, () => ({
+    draftQuestion(question) {
+      setText((current) => {
+        const draft = current.trimEnd();
+        if (draft.slice(draft.lastIndexOf("\n") + 1) === question) return current;
+        return draft ? `${draft}\n${question}` : question;
+      });
+      field.current?.focus({ preventScroll: true });
+    },
+  }), []);
 
   // As tall as its text, within its limit.
   useEffect(() => {
@@ -44,28 +68,73 @@ export function ChatComposer({ answering, phase, onSend, onStop, onMicPress, onM
 
   const send = () => {
     const question = text.trim();
-    if (!question || answering) return;
-    onSend(question);
+    if ((!question && !attachments.length) || answering || picking) return;
+    onSend(question ? text : "Analise os arquivos anexados.", attachments);
     setText("");
+    setAttachments([]);
+    setAttachmentError("");
   };
+
+  async function attach() {
+    setPicking(true);
+    setAttachmentError("");
+    try {
+      const paths = [...new Set([...attachments, ...await pickAgentAttachments()])];
+      setAttachments(paths.slice(0, MAX_AGENT_ATTACHMENTS));
+      if (paths.length > MAX_AGENT_ATTACHMENTS) setAttachmentError("Você pode anexar até oito arquivos por mensagem.");
+    } catch (error) {
+      setAttachmentError(String(error));
+    } finally {
+      setPicking(false);
+      field.current?.focus();
+    }
+  }
 
   return (
     <form
       data-testid="chat-composer"
-      className="mx-auto mb-4 flex w-[calc(100%-3rem)] max-w-[772px] shrink-0 items-end gap-1 rounded-2xl bg-hud-panel px-2 py-1.5 shadow-sm"
+      className="chat-composer relative mx-auto mb-4 flex w-[calc(100%-3rem)] max-w-[772px] shrink-0 flex-col rounded-2xl bg-hud-panel px-2 py-1.5 shadow-sm"
       onSubmit={(event) => {
         event.preventDefault();
         send();
       }}
     >
+      {commands.menu}
+      {attachments.length > 0 && (
+        <ul aria-label="Arquivos anexados" className="flex flex-wrap gap-1.5 px-2 py-1.5">
+          {attachments.map((path) => (
+            <li key={path} className="flex max-w-full items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-xs">
+              <Paperclip aria-hidden size={13} className="shrink-0" />
+              <span className="truncate" title={path}>{baseName(path)}</span>
+              <button type="button" aria-label={`Remover ${baseName(path)}`}
+                className="shrink-0 cursor-pointer rounded-full p-0.5 hover:bg-white/15"
+                onClick={() => setAttachments((current) => current.filter((item) => item !== path))}>
+                <X aria-hidden size={13} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {attachmentError && <p role="alert" className="px-3 py-1 text-xs text-hud-alert">{attachmentError}</p>}
+      <div className="flex min-w-0 items-end gap-1">
+      {canAttach && (
+        <button type="button" aria-label="Anexar arquivos" title="Anexar arquivos"
+          disabled={answering || picking || attachments.length >= MAX_AGENT_ATTACHMENTS}
+          className="grid size-[38px] shrink-0 cursor-pointer place-items-center rounded-full text-hud-text/70 outline-none hover:bg-white/8 focus-visible:ring-1 focus-visible:ring-hud-light/50 disabled:opacity-40"
+          onClick={() => void attach()}>
+          <Paperclip aria-hidden size={18} />
+        </button>
+      )}
       <textarea
+        {...commands.fieldProps}
         ref={field}
         rows={1}
         aria-label="Mensagem para o JARVIS"
         placeholder="Escreva uma mensagem…"
         value={text}
-        onChange={(event) => setText(event.target.value)}
         onKeyDown={(event) => {
+          commands.onKeyDown(event);
+          if (event.defaultPrevented) return;
           if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
             event.preventDefault();
             send();
@@ -75,7 +144,7 @@ export function ChatComposer({ answering, phase, onSend, onStop, onMicPress, onM
             onStop();
           }
         }}
-        className="hud-scroll min-h-[38px] flex-1 resize-none border-0 bg-transparent px-3 py-2 text-[14px] leading-5 text-hud-light outline-none select-text placeholder:text-hud-text/40 disabled:cursor-not-allowed disabled:opacity-60"
+        className="hud-scroll min-h-[38px] min-w-0 flex-1 resize-none border-0 bg-transparent px-3 py-2 text-[14px] leading-5 text-hud-light outline-none select-text placeholder:text-hud-text/40 disabled:cursor-not-allowed disabled:opacity-60"
       />
       <button
         type="button"
@@ -110,12 +179,13 @@ export function ChatComposer({ answering, phase, onSend, onStop, onMicPress, onM
           type="submit"
           aria-label="Enviar"
           title="Enviar (Enter)"
-          disabled={!text.trim()}
+          disabled={picking || (!text.trim() && !attachments.length)}
           className="grid size-[38px] shrink-0 cursor-pointer place-items-center rounded-full bg-hud-cyan text-hud-void outline-none transition hover:brightness-110 focus-visible:ring-1 focus-visible:ring-hud-light/50 disabled:cursor-not-allowed disabled:bg-transparent disabled:text-hud-text/30"
         >
           <ArrowUp size={16} strokeWidth={2} />
         </button>
       )}
+      </div>
     </form>
   );
 }

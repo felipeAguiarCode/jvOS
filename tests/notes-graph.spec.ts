@@ -21,7 +21,7 @@ const titles = (page: Page) => page.locator("[data-testid=note-item] [data-note-
 const titleField = (page: Page) => page.getByRole("textbox", { name: "Título da nota" });
 const preview = (page: Page) => page.getByTestId("note-preview");
 const graph = (page: Page) => page.getByTestId("notes-graph");
-const graphButton = (page: Page) => page.getByRole("button", { name: "Grafo", exact: true });
+const graphButton = (page: Page) => page.getByRole("button", { name: "Trilhar rede", exact: true });
 const search = (page: Page) => page.getByRole("searchbox", { name: "Buscar notas" });
 const onDisk = (page: Page, name: string) => page.evaluate((path) => window.__JARVIS_FS_FAKE__!.read(path), `${FOLDER}\\${name}`);
 const frames = (page: Page) => page.evaluate(() => window.__JARVIS_GRAPH__?.frames ?? 0);
@@ -104,6 +104,7 @@ test("notes-graph helpers", () => {
   expect(buildGraph([note("A.md", "[[A]] [[B]] [[B]] #x #x", 2), note("B.md", null, 1)]).edges).toHaveLength(2);
   // Over the limit the latest notes stay.
   const limited = buildGraph(NOTES, 2);
+  expect(buildGraph(NOTES, 2, "Ideias.md").nodes.map((item) => item.id)).toEqual(["Plano.md", "Ideias.md"]);
   expect(limited.nodes.map((node) => node.label)).toEqual(["Plano", "2026-11-17 Reunião"]);
   expect(limited.hidden).toBe(1);
   expect(limited.edges).toHaveLength(1);
@@ -131,6 +132,18 @@ test("notes-graph helpers", () => {
   // Linked notes end up closer than unlinked ones (Plano–Reunião against #trabalho–Projeto Órion).
   const distance = (a: number, b: number) => Math.hypot(...[0, 1, 2].map((axis) => simulation.positions[a * 3 + axis] - simulation.positions[b * 3 + axis]));
   expect(distance(0, 1)).toBeLessThan(distance(4, 5));
+  const [x, y, z] = simulation.positions;
+  simulation.hold(0, x + simulation.radius * 0.3, y, z);
+  simulation.step();
+  simulation.hold(0, x + simulation.radius * 0.5, y, z);
+  simulation.step();
+  const held = [...simulation.positions.slice(0, 3)];
+  simulation.hold(null);
+  expect([...simulation.positions.slice(0, 3)]).toEqual(held);
+  simulation.step();
+  const travelled = Math.hypot(...held.map((value, axis) => simulation.positions[axis] - value));
+  expect(travelled).toBeGreaterThan(0);
+  expect(travelled).toBeLessThan(simulation.radius * 0.25);
   expect(createSimulation(1, []).step()).toBe(false);
   expect(createSimulation(0, []).positions).toHaveLength(0);
 
@@ -164,6 +177,7 @@ test("links and tags are clickable in the rendered note, and backlinks are liste
   // A tag searches the list for it.
   await titles(page).filter({ hasText: /^Ideias$/ }).click();
   await expect(titleField(page)).toHaveValue("Ideias");
+  await page.getByRole("button", { name: "Dividir", exact: true }).click();
   await preview(page).locator("[data-note-tag=projeto]").click();
   await expect(search(page)).toHaveValue("#projeto");
   await expect(titles(page)).toHaveText(["2026-11-17 Reunião", "Ideias"]);
@@ -264,6 +278,41 @@ test("the graph draws the notes and their links in 3D, and a node opens its note
   await expect(page.locator("canvas")).toHaveCount(0);
 });
 
+test("the notes explorer selects the graph node or opens the editor in write mode", async ({ page }) => {
+  await start(page);
+  await page.getByRole("button", { name: "Ler", exact: true }).click();
+  await graphButton(page).click();
+  await titles(page).filter({ hasText: /^Ideias$/ }).click();
+  await expect(graphButton(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(graph(page)).toHaveAttribute("data-isolated", "true");
+  await expect(graph(page).locator("[data-selected]")).toHaveText("Ideias");
+  await expect(graph(page).locator("[data-connected]").filter({ hasText: /^Plano$/ })).toHaveCSS("opacity", "0.85");
+  await expect(graph(page).locator("[data-index]").filter({ hasText: /^#trabalho$/ })).toHaveCSS("opacity", "0.13");
+  await expect(page.getByTestId("notes-graph-focus")).toContainText("Ideias");
+  const sentBefore = await sent(page);
+  await expect.poll(() => sent(page)).toBeGreaterThan(sentBefore);
+  await expect(page.getByTestId("notes-panel")).toHaveCount(0);
+  await titles(page).filter({ hasText: /^Plano$/ }).click();
+  await expect(graph(page).locator("[data-selected]")).toHaveText("Plano");
+  await expect(graph(page).locator("[data-connected]")).toHaveText(["2026-11-17 Reunião", "Ideias"]);
+  const box = (await graph(page).boundingBox())!;
+  const empty = { x: box.x + box.width * 0.12, y: box.y + box.height * 0.53 };
+  await page.mouse.move(empty.x, empty.y);
+  await page.mouse.down();
+  await page.mouse.move(empty.x + 30, empty.y + 15, { steps: 3 });
+  await page.mouse.up();
+  await expect(graph(page).locator("[data-selected]")).toHaveText("Plano");
+  await page.mouse.click(empty.x, empty.y);
+  await expect(graph(page).locator("[data-selected], [data-connected]")).toHaveCount(0);
+  await expect(graph(page)).not.toHaveAttribute("data-isolated", "true");
+  await graphButton(page).click();
+  await expect(titleField(page)).toHaveValue("Plano");
+  await titles(page).filter({ hasText: /^Ideias$/ }).click();
+  await expect(titleField(page)).toHaveValue("Ideias");
+  await expect(page.getByRole("button", { name: "Escrever", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("notes-graph")).toHaveCount(0);
+});
+
 test("the graph is alive: impulses run along the links, and hold still under the pointer", async ({ page }) => {
   await start(page);
   await graphButton(page).click();
@@ -311,7 +360,7 @@ test("the notes JARVIS read for an answer are named in the chat and fire in the 
   await expect(page.getByTestId("notes-graph-count")).toBeVisible();
   await expect(page.getByTestId("notes-graph-recalled")).toHaveCount(0);
 
-  await page.getByRole("tab", { name: "Conversas" }).click();
+  await page.getByRole("tab", { name: "Chats" }).click();
   const field = page.getByRole("textbox", { name: "Mensagem para o JARVIS" });
   await field.fill("O que eu anotei sobre o projeto Órion?");
   await field.press("Enter");
@@ -330,7 +379,7 @@ test("the notes JARVIS read for an answer are named in the chat and fire in the 
 
   // Kept with the answer: after a reload the source is still there, and it opens the note.
   await page.reload();
-  await page.getByRole("tab", { name: "Conversas" }).click();
+  await page.getByRole("tab", { name: "Chats" }).click();
   await consulted.getByRole("button", { name: "Ideias" }).click();
   await expect(titleField(page)).toHaveValue("Ideias");
 });

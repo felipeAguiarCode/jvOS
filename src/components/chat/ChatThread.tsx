@@ -1,14 +1,18 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BrainCircuit, FileText, Square, Volume2 } from "lucide-react";
+import { ArrowUpRight, BrainCircuit, FileText, Square, Volume2 } from "lucide-react";
 import type { AssistantTurn } from "../../hooks/useAssistant";
 import type { ChatSpeech } from "../../hooks/useChatSpeech";
 import { describeTool, type ConversationEntry } from "../../lib/assistant";
+import { contextualAgentFollowUp, type AgentFollowUp } from "../../lib/agentFollowUps";
 import { baseName } from "../../lib/files";
 import { MARKDOWN_COMPONENTS } from "../desktop/apps/markdownComponents";
-import { AgentAvatar } from "./AgentAvatar";
+import { AgentAvatar, useAgentAvatar } from "./AgentAvatar";
+import { AgentArtifactCard } from "./AgentArtifactCard";
+import { AgentToolAction } from "./AgentToolAction";
 import { CoreAvatar } from "./CoreAvatar";
+import { isLocalAgentFile } from "../../lib/agentContacts";
 
 const TIME = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
 const DAY = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit" });
@@ -21,6 +25,7 @@ function when(at: number) {
 }
 
 interface ChatThreadProps {
+  conversationId: string;
   items: ConversationEntry[];
   /** The answer in progress, when it belongs to this conversation. */
   live: AssistantTurn | null;
@@ -30,26 +35,49 @@ interface ChatThreadProps {
   onOpenFile: (path: string) => void;
   /** The agent that answers in this conversation (absent: JARVIS). */
   agent?: string;
+  agentLabel?: string;
+  agentAvatar?: number;
+  avatarRevision?: string;
+  onFollowUp: (question: string) => void;
   /** A right click (or the menu key) on a finished answer: where, and what was asked and said. */
   onAnswerMenu: (at: { x: number; y: number }, entry: { question: string; answer: string }) => void;
 }
 
 /** The conversation in bubbles, oldest first, the answer in progress last; follows the newest. */
-export function ChatThread({ items, live, speech, canOpen, onOpenFile, agent, onAnswerMenu }: ChatThreadProps) {
-  const end = useRef<HTMLDivElement>(null);
+export function ChatThread({ conversationId, items, live, speech, canOpen, onOpenFile, agent, agentLabel, agentAvatar, avatarRevision, onAnswerMenu, onFollowUp }: ChatThreadProps) {
+  const avatarImage = useAgentAvatar(agent, avatarRevision);
+  const scroll = useRef<HTMLDivElement>(null);
+  const messages = useRef<HTMLOListElement>(null);
+  const following = useRef(true);
+  const previousTurn = useRef<number | undefined>(undefined);
+  const previousConversation = useRef(conversationId);
 
+  const follow = () => {
+    if (following.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
+  };
+  useLayoutEffect(() => {
+    if (previousConversation.current !== conversationId || (live && live.id !== previousTurn.current)) following.current = true;
+    previousConversation.current = conversationId;
+    previousTurn.current = live?.id;
+    follow();
+  }, [conversationId, items.length, live]);
+
+  const hasMessages = items.length > 0 || live !== null;
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [items.length, live?.text, live?.tool, live?.files.length]);
+    if (!messages.current) return;
+    const observer = new ResizeObserver(follow);
+    observer.observe(messages.current);
+    return () => observer.disconnect();
+  }, [hasMessages]);
 
   if (items.length === 0 && !live) {
     return (
-      <div data-testid="chat-empty" className="flex flex-1 flex-col items-center justify-center gap-4 text-center">
-        {agent ? <AgentAvatar size={96} /> : <CoreAvatar size={96} />}
-        <p className="text-lg text-hud-light/90">{agent ? `Agente ${agent}` : "Como posso ajudar?"}</p>
+      <div data-testid="chat-empty" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto text-center">
+        {agent ? <AgentAvatar name={agent} variant={agentAvatar} image={avatarImage} size={96} /> : <CoreAvatar size={96} />}
+        <p className="text-lg text-hud-light/90">{agent ? `Agente ${agentLabel ?? agent}` : "Como posso ajudar?"}</p>
         <p className="max-w-sm text-[13px] leading-relaxed text-hud-text/50">
           {agent
-            ? "Este agente responde aqui com as instruções dele e as mesmas travas do JARVIS: só a pasta Documentos\\JARVIS, sem rodar comandos. Para o resto, use Rodar no terminal."
+            ? "O agente usa o próprio Soul e a própria Memória. Acompanhe o que ele faz aqui no chat."
             : "Escreva abaixo ou use o microfone. Eu pesquiso, anoto, organizo a agenda e as tarefas, e mostro aqui o que fiz."}
         </p>
       </div>
@@ -57,16 +85,19 @@ export function ChatThread({ items, live, speech, canOpen, onOpenFile, agent, on
   }
 
   return (
-    <div data-testid="chat-thread" className="hud-scroll flex-1 overflow-y-auto select-text">
-      <ol className="mx-auto flex w-full max-w-[820px] flex-col gap-3 px-6 py-5">
+    <div data-testid="chat-thread" ref={scroll} className="hud-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain select-text"
+      onScroll={(event) => {
+        const element = event.currentTarget;
+        following.current = element.scrollHeight - element.clientHeight - element.scrollTop <= 48;
+      }}>
+      <ol ref={messages} className="mx-auto flex w-full max-w-[820px] flex-col gap-3 px-6 py-5">
         {items.map((item) => (
-          <Exchange key={item.id} id={item.id} at={item.at} question={item.question} answer={item.answer} steps={item.steps ?? []} files={item.files ?? []} sources={item.sources ?? []} error={item.error} cancelled={item.cancelled} speech={speech} canOpen={canOpen} onOpenFile={onOpenFile} agent={agent} onAnswerMenu={onAnswerMenu} />
+          <Exchange key={item.id} id={item.id} at={item.at} question={item.question} answer={item.answer} steps={item.steps ?? []} files={item.files ?? []} attachments={item.attachments} sources={item.sources ?? []} error={item.error} cancelled={item.cancelled} speech={speech} canOpen={canOpen} onOpenFile={onOpenFile} agent={agent} agentAvatar={agentAvatar} avatarImage={avatarImage} onAnswerMenu={onAnswerMenu} followUp={item.followUp} onFollowUp={onFollowUp} />
         ))}
         {live && (
-          <Exchange id={live.id} at={live.id} question={live.question} answer={live.text} steps={live.steps} files={live.files} sources={live.sources} tool={live.tool} live speech={speech} canOpen={canOpen} onOpenFile={onOpenFile} agent={agent} />
+          <Exchange id={live.id} at={live.id} question={live.question} answer={live.text} steps={live.steps} files={live.files} attachments={live.attachments} sources={live.sources} tool={live.tool} live speech={speech} canOpen={canOpen} onOpenFile={onOpenFile} agent={agent} agentAvatar={agentAvatar} avatarImage={avatarImage} />
         )}
       </ol>
-      <div ref={end} aria-hidden className="h-px" />
     </div>
   );
 }
@@ -78,6 +109,7 @@ interface ExchangeProps {
   answer: string;
   steps: string[];
   files: string[];
+  attachments?: string[];
   /** The files read to answer: the notes it consulted. */
   sources: string[];
   error?: string;
@@ -90,19 +122,29 @@ interface ExchangeProps {
   onOpenFile: (path: string) => void;
   onAnswerMenu?: ChatThreadProps["onAnswerMenu"];
   agent?: string;
+  agentAvatar?: number;
+  avatarImage?: string;
+  followUp?: AgentFollowUp;
+  onFollowUp?: ChatThreadProps["onFollowUp"];
 }
 
 /** A question (right) and its answer (left, by the avatar): what the agent did, said and wrote. */
-function Exchange({ id, at, question, answer, steps, files, sources, error, cancelled, tool, live = false, speech, canOpen, onOpenFile, agent, onAnswerMenu }: ExchangeProps) {
+function Exchange({ id, at, question, answer, steps, files, attachments, sources, error, cancelled, tool, live = false, speech, canOpen, onOpenFile, agent, agentAvatar, avatarImage, onAnswerMenu, followUp, onFollowUp }: ExchangeProps) {
   const speaking = speech.speakingId === id;
+  const next = agent && !live && !error && !cancelled && (answer.trim() || files.length)
+    ? followUp ?? contextualAgentFollowUp(answer, question, files)
+    : null;
   return (
     <li className="flex flex-col gap-3">
       <div data-testid="chat-message" data-role="user" className="max-w-[75%] self-end rounded-2xl rounded-br-md bg-chat-mine px-3.5 py-2 shadow-sm">
         <p className="text-[14px] leading-relaxed whitespace-pre-wrap text-hud-light">{question}</p>
+        {agent && attachments?.filter(isLocalAgentFile).map((path) => (
+          <AgentArtifactCard key={path} path={path} attachment onOpen={canOpen(path) ? () => onOpenFile(path) : undefined} />
+        ))}
         <time className="mt-0.5 block text-right text-[11px] text-hud-light/55">{when(at)}</time>
       </div>
       <div className="flex max-w-[85%] items-end gap-2.5 self-start">
-        {agent ? <AgentAvatar size={34} active={live} /> : <CoreAvatar size={34} active={live} />}
+        {agent ? <AgentAvatar name={agent} variant={agentAvatar} image={avatarImage} size={34} active={live} /> : <CoreAvatar size={34} active={live} />}
         <div
           data-testid="chat-message"
           data-role="jarvis"
@@ -124,7 +166,7 @@ function Exchange({ id, at, question, answer, steps, files, sources, error, canc
           {steps.length > 0 && (
             <ul data-testid="chat-steps" aria-label={agent ? "O que o agente fez" : "O que o JARVIS fez"} className="mb-2 space-y-0.5 border-l-2 border-hud-cyan/60 pl-2.5 text-[12px] text-hud-cyan">
               {steps.map((step, index) => (
-                <li key={index}>{describeTool(step)}</li>
+                <li key={index}>{agent ? <AgentToolAction name={step} /> : describeTool(step)}</li>
               ))}
             </ul>
           )}
@@ -135,7 +177,9 @@ function Exchange({ id, at, question, answer, steps, files, sources, error, canc
               </Markdown>
             </div>
           )}
-          {files.map((path) => (
+          {files.map((path) => agent && isLocalAgentFile(path) ? (
+            <AgentArtifactCard key={path} path={path} onOpen={canOpen(path) ? () => onOpenFile(path) : undefined} />
+          ) : (
             <div key={path} data-testid="chat-file" className="mt-2 flex items-center gap-3 rounded-xl bg-hud-void/50 px-2.5 py-2">
               <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-full bg-hud-cyan text-hud-void">
                 <FileText size={18} strokeWidth={1.8} />
@@ -173,8 +217,8 @@ function Exchange({ id, at, question, answer, steps, files, sources, error, canc
             </p>
           )}
           {live && (
-            <p data-testid="chat-status" className="text-[12px] text-hud-cyan">
-              {tool ? describeTool(tool) : answer ? "Respondendo" : "Pensando"}
+            <p data-testid="chat-status" aria-live="polite" className="text-[12px] text-hud-cyan">
+              {tool ? agent ? <AgentToolAction name={tool} /> : describeTool(tool) : answer ? "Respondendo" : "Pensando"}
               <span className="crt-cursor">…</span>
             </p>
           )}
@@ -183,6 +227,20 @@ function Exchange({ id, at, question, answer, steps, files, sources, error, canc
             <p data-testid="chat-error" className="mt-1 font-mono text-[11px] whitespace-pre-wrap text-hud-alert">
               {error}
             </p>
+          )}
+          {next && onFollowUp && (
+            <div data-testid="agent-follow-ups" className="mt-3 space-y-2 border-t border-white/10 pt-2.5">
+              <p className="text-[13px] font-medium text-hud-light">{next.cta}</p>
+              <div role="group" aria-label="Perguntas sugeridas" className="flex flex-wrap gap-1.5">
+                {next.actions.map((action) => (
+                  <button key={action} type="button" onClick={() => onFollowUp(action)}
+                    className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-xl border border-white/12 bg-hud-void/60 px-2.5 py-1.5 text-left text-xs leading-snug text-hud-cyan outline-none hover:bg-hud-cyan/12 focus-visible:ring-1 focus-visible:ring-hud-cyan">
+                    <span className="min-w-0 break-words">{action}</span>
+                    <ArrowUpRight aria-hidden size={13} className="shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
           )}
           {!live && (
             <div className="mt-1 flex items-center justify-end gap-2 text-[11px] text-hud-text/45">

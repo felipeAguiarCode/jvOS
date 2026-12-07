@@ -690,3 +690,7 @@ Nenhuma.
 - Modelo de formato: [reminders](../reminders/spec.md) ([ADR-0025](../../arch/adr/0025-features-formato-feature-specification.md)).
 - Comportamento do cliente MCP do `claude.exe` 2.1.310 (`server/discover`, GET, sem `Origin`): sondagem de 2026-10-26 registrada nas memórias do projeto.
 - Código conferido: listado em Metadata › Verification Scope.
+
+
+## Implementation Plan — Ferramentas no Codex
+Reutilize o MCP autenticado existente e disponibilize ao Codex operações de Markdown restritas a Notas, Agentes e Memória.md. Verifique travessia de diretório e links. Turnos do Codex rodam sem ambiente de execução. No Codex, o assistente abre a revisão e o botão do jv_agent executa explicitamente o subagente Claude Code.

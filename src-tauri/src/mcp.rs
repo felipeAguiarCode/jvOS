@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use crate::agents::AgentTools;
 
 /// The server's name for Claude Code: its tools are `mcp__jarvis__<tool>`.
 pub const SERVER_NAME: &str = "jarvis";
@@ -67,12 +69,18 @@ impl Bridge {
 }
 
 /// Where Claude Code finds the server.
+#[derive(Clone)]
 pub struct Server {
     pub url: String,
     pub token: String,
 }
 
 impl Server {
+    pub fn scoped(&self, tools: AgentTools) -> Self {
+        let scope = tools.scope();
+        Self { url: format!("{}/{scope}", self.url), token: scoped_token(&self.token, scope) }
+    }
+
     /// The `--mcp-config` file's contents.
     pub fn config(&self) -> Value {
         json!({ "mcpServers": { SERVER_NAME: { "type": "http", "url": self.url, "headers": { "Authorization": format!("Bearer {}", self.token) } } } })
@@ -81,18 +89,26 @@ impl Server {
 
 /// Listens on a free local port; `call` carries out each tool call (on its own thread).
 pub fn start(call: impl Fn(&str, Value) -> ToolResult + Send + Sync + 'static) -> Result<Server, String> {
+    start_server(call, false)
+}
+
+pub fn start_with_files(call: impl Fn(&str, Value) -> ToolResult + Send + Sync + 'static) -> Result<Server, String> {
+    start_server(call, true)
+}
+
+fn start_server(call: impl Fn(&str, Value) -> ToolResult + Send + Sync + 'static, files: bool) -> Result<Server, String> {
     let server = tiny_http::Server::http("127.0.0.1:0").map_err(|error| format!("Servidor MCP: {error}"))?;
     let port = server.server_addr().to_ip().map(|address| address.port()).ok_or("Servidor MCP sem porta")?;
     let token = token();
-    let expected = format!("Bearer {token}");
+    let secret = token.clone();
     let call: Arc<Call> = Arc::new(call);
     std::thread::Builder::new()
         .name("jarvis-mcp".into())
         .spawn(move || {
             for request in server.incoming_requests() {
-                let (call, expected) = (call.clone(), expected.clone());
+                let (call, secret) = (call.clone(), secret.clone());
                 // A tool call can wait on the UI: never hold the others back.
-                std::thread::spawn(move || respond(request, &expected, &*call));
+                std::thread::spawn(move || respond(request, &secret, &*call, files));
             }
         })
         .map_err(|error| format!("Servidor MCP: {error}"))?;
@@ -110,17 +126,30 @@ fn token() -> String {
         .collect()
 }
 
-fn respond(mut request: tiny_http::Request, expected: &str, call: &dyn Fn(&str, Value) -> ToolResult) {
+fn scoped_token(secret: &str, scope: u8) -> String {
+    let mut hash = Sha256::new();
+    hash.update(secret.as_bytes());
+    hash.update([scope]);
+    format!("{:x}", hash.finalize())
+}
+
+fn respond(mut request: tiny_http::Request, secret: &str, call: &dyn Fn(&str, Value) -> ToolResult, files: bool) {
     let header = |name: &str| {
         let found = request.headers().iter().find(|header| header.field.as_str().as_str().eq_ignore_ascii_case(name));
         found.map(|header| header.value.as_str().to_string())
     };
     let (authorization, origin) = (header("Authorization"), header("Origin"));
     let status = |code: u16| tiny_http::Response::empty(code);
+    let scope = request.url().strip_prefix("/mcp/").and_then(|value| value.parse::<u8>().ok())
+        .filter(|value| files && *value <= 31);
+    let expected = match scope {
+        Some(scope) => format!("Bearer {}", scoped_token(secret, scope)),
+        None => format!("Bearer {secret}"),
+    };
     // Claude Code sends no Origin; a browser page on the machine would.
-    let refused = if authorization.as_deref() != Some(expected) || origin.is_some() {
+    let refused = if authorization.as_deref() != Some(expected.as_str()) || origin.is_some() {
         Some(403)
-    } else if request.url() != "/mcp" {
+    } else if request.url() != "/mcp" && scope.is_none() {
         Some(404)
     } else if *request.method() != tiny_http::Method::Post {
         // No server-initiated stream: GET is not offered.
@@ -137,7 +166,8 @@ fn respond(mut request: tiny_http::Request, expected: &str, call: &dyn Fn(&str, 
         let _ = request.respond(status(400));
         return;
     }
-    let _ = match handle(&body, call) {
+    let tools = scope.map(|scope| AgentTools::from_scope(scope, false));
+    let _ = match handle_scoped(&body, call, files, tools) {
         None => request.respond(status(202)),
         Some(answer) => {
             let content_type = tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).expect("valid header");
@@ -151,7 +181,17 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 }
 
 /// One JSON-RPC message from the client and its answer; None for notifications and responses.
+#[cfg(test)]
 pub fn handle(body: &str, call: &dyn Fn(&str, Value) -> ToolResult) -> Option<Value> {
+    handle_with_files(body, call, false)
+}
+
+#[cfg(test)]
+fn handle_with_files(body: &str, call: &dyn Fn(&str, Value) -> ToolResult, files: bool) -> Option<Value> {
+    handle_scoped(body, call, files, None)
+}
+
+fn handle_scoped(body: &str, call: &dyn Fn(&str, Value) -> ToolResult, files: bool, scope: Option<AgentTools>) -> Option<Value> {
     let Ok(message) = serde_json::from_str::<Value>(body) else {
         return Some(error(Value::Null, -32700, "Parse error"));
     };
@@ -165,11 +205,26 @@ pub fn handle(body: &str, call: &dyn Fn(&str, Value) -> ToolResult) -> Option<Va
             "serverInfo": { "name": SERVER_NAME, "version": env!("CARGO_PKG_VERSION") },
         }),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
+        "tools/list" => {
+            let mut catalog = tools();
+            if files {
+                let entries = catalog.as_array_mut().expect("tool array");
+                entries.retain(|tool| tool["name"] != "agent_run");
+                entries.extend(crate::codex_files::definitions());
+            }
+            if let Some(scope) = scope {
+                catalog.as_array_mut().expect("tool array")
+                    .retain(|tool| tool["name"].as_str().is_some_and(|name| scope.allows_mcp(name)));
+            }
+            json!({ "tools": catalog })
+        }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default();
-            if !TOOLS.contains(&name) {
+            if !(TOOLS.contains(&name) || files && crate::codex_files::TOOLS.contains(&name)) || (files && name == "agent_run") {
                 return Some(error(id, -32602, &format!("Ferramenta desconhecida: {name}")));
+            }
+            if scope.is_some_and(|scope| !scope.allows_mcp(name)) {
+                return Some(error(id, -32602, "Ferramenta desativada para este agente."));
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             let (text, failed) = match call(name, args) {
@@ -184,10 +239,12 @@ pub fn handle(body: &str, call: &dyn Fn(&str, Value) -> ToolResult) -> Option<Va
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-const TOOLS: [&str; 18] = [
+const TOOLS: [&str; 20] = [
     "jvos_run",
     "jvos_commands",
     "open_url",
+    "browser_headless",
+    "show_file",
     "system_status",
     "reminder_set",
     "stocks_quote",
@@ -222,6 +279,16 @@ fn tools() -> Value {
             "name": "open_url",
             "description": "Abre um site (http ou https) no navegador do usuário.",
             "inputSchema": { "type": "object", "properties": { "url": text("Endereço completo, com https://") }, "required": ["url"] },
+        },
+        {
+            "name": "browser_headless",
+            "description": "Carrega uma página em segundo plano no Edge ou Chrome instalado e devolve o HTML renderizado. Usa um perfil isolado do navegador e é adequado para consultas em automações.",
+            "inputSchema": { "type": "object", "properties": { "url": text("Endereço completo, com https://") }, "required": ["url"] },
+        },
+        {
+            "name": "show_file",
+            "description": "Exibe no chat um cartão para um arquivo local existente, inclusive um arquivo produzido por comando.",
+            "inputSchema": { "type": "object", "properties": { "path": text("Caminho absoluto no Windows") }, "required": ["path"] },
         },
         {
             "name": "system_status",
@@ -366,12 +433,45 @@ mod tests {
     }
 
     #[test]
+    fn scoped_tools_enforce_permissions_even_for_direct_calls() {
+        let scope = AgentTools { browser: false, read_files: true, write_files: false, system_status: false, productivity: false, terminal: false, ..AgentTools::default() };
+        let call = |tool: &str, _: Value| {
+            assert_eq!(tool, "jarvis_read_markdown");
+            Ok("texto".into())
+        };
+        let request = |method: &str, params: Value| {
+            let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
+            handle_scoped(&body, &call, true, Some(scope)).unwrap()
+        };
+        let listed = request("tools/list", json!({}));
+        let names: Vec<_> = listed["result"]["tools"].as_array().unwrap().iter().filter_map(|tool| tool["name"].as_str()).collect();
+        assert_eq!(names, ["jarvis_list_markdown", "jarvis_read_markdown"]);
+        for denied in ["jvos_run", "open_url", "browser_headless", "jarvis_write_markdown", "tasks_add"] {
+            assert_eq!(request("tools/call", json!({"name": denied}))["error"]["code"], -32602);
+        }
+        assert_eq!(request("tools/call", json!({"name": "jarvis_read_markdown"}))["result"]["content"][0]["text"], "texto");
+        assert_ne!(scoped_token("secret", scope.scope()), scoped_token("secret", 31));
+    }
+
+    #[test]
     fn lists_every_tool_with_a_schema() {
         let reply = answer(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &never).unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
         assert_eq!(names, TOOLS);
         assert!(tools.iter().all(|tool| tool["inputSchema"]["type"] == "object" && tool["description"].as_str().is_some_and(|text| !text.is_empty())));
+    }
+
+    #[test]
+    fn codex_lists_markdown_tools_and_keeps_agent_execution_in_the_ui() {
+        let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let reply = handle_with_files(&list.to_string(), &never, true).unwrap();
+        let catalog = reply["result"]["tools"].as_array().unwrap();
+        assert!(catalog.iter().any(|tool| tool["name"] == "jarvis_write_markdown"));
+        assert!(catalog.iter().any(|tool| tool["name"] == "agent_review"));
+        assert!(!catalog.iter().any(|tool| tool["name"] == "agent_run"));
+        let run = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "agent_run"}});
+        assert_eq!(handle_with_files(&run.to_string(), &never, true).unwrap()["error"]["code"], -32602);
     }
 
     #[test]

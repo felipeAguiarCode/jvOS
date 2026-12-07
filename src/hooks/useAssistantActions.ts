@@ -21,6 +21,8 @@ interface ActionRequest {
 }
 
 interface AssistantActionsOptions {
+  /** In the floating pet the desktop and its windows are unloaded. */
+  pet?: boolean;
   /** Everything the search bar can run, as it is right now. */
   commands: () => Command[];
   /** Opens jv_agent (agent reviews happen there). */
@@ -71,9 +73,9 @@ const amount = (value: unknown) => {
  * JARVIS's hands on the jvOS: the tool calls its MCP server hands over (`assistant:action`),
  * carried out here and answered back to Claude Code. `run` also serves the dev probe.
  */
-export function useAssistantActions({ commands, openAgents, notify, machine, remind, stocks, weather, agenda, tasks, show }: AssistantActionsOptions) {
-  const latest = useRef({ commands, openAgents, notify, machine, remind, stocks, weather, agenda, tasks, show });
-  latest.current = { commands, openAgents, notify, machine, remind, stocks, weather, agenda, tasks, show };
+export function useAssistantActions({ pet = false, commands, openAgents, notify, machine, remind, stocks, weather, agenda, tasks, show }: AssistantActionsOptions) {
+  const latest = useRef({ pet, commands, openAgents, notify, machine, remind, stocks, weather, agenda, tasks, show });
+  latest.current = { pet, commands, openAgents, notify, machine, remind, stocks, weather, agenda, tasks, show };
 
   const askAgents = useCallback((request: AgentAsk) => {
     latest.current.openAgents();
@@ -82,7 +84,10 @@ export function useAssistantActions({ commands, openAgents, notify, machine, rem
 
   const run = useCallback(
     async (tool: string, args: Record<string, unknown>): Promise<ToolReply> => {
-      const { commands, notify, machine, remind, stocks, weather, agenda, tasks, show } = latest.current;
+      const { pet, commands, notify, machine, remind, stocks, weather, agenda, tasks, show } = latest.current;
+      if (pet && ["jvos_commands", "jvos_run", "agent_review", "agent_run"].includes(tool)) {
+        return { ok: false, text: "Abra o chat no JARVIS para acessar as janelas e os comandos do desktop." };
+      }
       switch (tool) {
         case "system_status":
           return { ok: true, text: statusReport(await machine(), new Date()) };

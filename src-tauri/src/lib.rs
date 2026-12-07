@@ -1,5 +1,11 @@
+mod agent_artifacts;
+mod agent_avatar;
+mod agent_browser;
+mod agent_notes;
 mod agents;
 mod assistant;
+mod codex;
+mod codex_files;
 mod download;
 mod feeds;
 mod files;
@@ -8,6 +14,7 @@ mod launcher;
 mod mcp;
 mod models;
 mod music;
+mod pet;
 mod settings;
 mod speech;
 mod system;
@@ -67,6 +74,7 @@ struct AppState {
     workspaces: Arc<workspace::Workspaces>,
     /// The core's conversation with Claude Code.
     assistant: Arc<assistant::Assistant>,
+    codex: Arc<codex::Codex>,
     /// JARVIS's tool calls waiting for the UI.
     actions: Arc<mcp::Bridge>,
     /// JARVIS's voice: the loaded text-to-speech model, and where the models live.
@@ -96,7 +104,7 @@ impl AppState {
     /// JARVIS's model and the user's name, as the settings have them now.
     fn assistant_profile(&self) -> assistant::Profile {
         let settings = self.settings.read().unwrap();
-        assistant::Profile { model: settings.assistant_model.clone(), name: settings.assistant_name.clone() }
+        assistant::Profile { model: settings.assistant_model.clone(), name: settings.assistant_name.clone(), reasoning: None }
     }
 
     fn start_voice(&self, app: &AppHandle) -> Result<(), String> {
@@ -448,18 +456,109 @@ async fn assistant_ask(
     session_id: Option<String>,
     conversation_id: Option<String>,
     agent: Option<String>,
+    attachments: Option<Vec<String>>,
+    compact: Option<bool>,
+    notes_mode: Option<bool>,
     on_event: Channel<assistant::AssistantEvent>,
 ) -> Result<(), String> {
     let (assistant, profile) = (state.assistant.clone(), state.assistant_profile());
-    blocking(move || assistant.ask(conversation_id.as_deref().unwrap_or(assistant::MAIN), &text, session_id, &profile, agent.as_deref(), on_event)).await
+    let codex = state.codex.clone();
+    blocking(move || {
+        let conversation = conversation_id.as_deref().unwrap_or(assistant::MAIN);
+        let choice = codex.choice();
+        let policy = agent.as_deref().map(|name| agents::tools(assistant.folder(), name)).transpose()?;
+        let attachments = attachments.unwrap_or_default();
+        if let Some(tools) = policy
+            && let Some(markdown) = agent_notes::command(&text)
+        {
+            if !tools.write_files {
+                return Err("Ative a escrita de arquivos nas ferramentas deste agente para usar /notas.".into());
+            }
+            if !attachments.is_empty() {
+                return Err("Envie o conteúdo Markdown sem anexos ao usar /notas.".into());
+            }
+            let path = agent_notes::save(&assistant.folder().notes, markdown)?;
+            let _ = on_event.send(assistant::AssistantEvent::File { path: path.to_string_lossy().into_owned(), content: None, done: true });
+            let _ = on_event.send(assistant::AssistantEvent::Done {
+                text: format!("Nota salva em **Notas › {}**.", agent_notes::DIRECTORY), error: None, cancelled: false,
+            });
+            return Ok(());
+        }
+        if agent.is_none() && !attachments.is_empty() {
+            return Err("Anexos estão disponíveis nas conversas dos agentes.".into());
+        }
+        let attachments = agent_artifacts::Attachments::read(&attachments, policy.is_some_and(agents::AgentTools::full_access))?;
+        let compact = compact.unwrap_or(false);
+        let without_grill_me = compact || notes_mode.unwrap_or(false);
+        let text = if agent.is_some() && compact {
+            format!("{text}\n\n[JARVIS está no Modo Pet neste turno. Responda de forma direta, de preferência em até três frases, mantendo os detalhes que o pedido exigir. Se a tarefa exigir uma entrega longa, código ou arquivos, entregue tudo normalmente. A bolha mostra uma prévia e oferece acesso ao chat completo. Nas próximas mensagens, só aplique essa preferência quando o Modo Pet estiver indicado.]")
+        } else {
+            text
+        };
+        match choice {
+            Some(codex::Choice::Claude) => assistant.ask(conversation, &text, session_id, &profile, agent.as_deref(), without_grill_me, &attachments, on_event),
+            Some(codex::Choice::Codex { model }) => {
+                let grill_me = !without_grill_me && policy.is_some_and(|tools| tools.grill_me);
+                let prompt = assistant.system_prompt(&profile.name, agent.as_deref(), grill_me)?;
+                let agent_tools = policy;
+                let preference = agent.as_deref().map(|name| agents::model_settings(assistant.folder(), name))
+                    .transpose()?.map(|settings| settings.codex).unwrap_or_default();
+                let model = preference.model.as_deref().unwrap_or(&model);
+                let tools = if agent_tools.is_some_and(agents::AgentTools::full_access) {
+                    "Use o ambiente local do Codex para arquivos e comandos e open_url do servidor jarvis para abrir páginas no navegador."
+                } else if agent_tools.is_some() {
+                    "Use apenas as ferramentas oferecidas para este agente. Os caminhos das ferramentas Markdown são relativos a Documentos/JARVIS."
+                } else {
+                    "Use busca web para pesquisar. Use somente as ferramentas MCP jarvis_list_markdown, jarvis_read_markdown e jarvis_write_markdown para arquivos, passando caminhos relativos a Documentos/JARVIS. Para alterar um arquivo, leia e envie o Markdown completo atualizado."
+                };
+                let prompt = format!("{prompt}\nNo Codex: {tools} As ferramentas MCP do jvOS são do servidor jarvis. Para executar um agente no jv_sh, use agent_review e indique o botão do jv_agent.");
+                codex.ask(conversation, &text, session_id, model, preference.reasoning.as_deref(), &prompt, agent_tools, &attachments, on_event)
+            }
+            None => Err("Escolha o assistente primeiro.".into()),
+        }
+    }).await
 }
 
 /// Starts Claude Code ahead of the question (when JARVIS opens, while the user is talking), so
 /// the answer comes sooner.
 #[tauri::command]
-async fn assistant_warm(state: State<'_, AppState>, session_id: Option<String>, conversation_id: Option<String>, agent: Option<String>) -> Result<(), String> {
+async fn assistant_warm(state: State<'_, AppState>, session_id: Option<String>, conversation_id: Option<String>, agent: Option<String>, notes_mode: Option<bool>) -> Result<(), String> {
     let (assistant, profile) = (state.assistant.clone(), state.assistant_profile());
-    blocking(move || assistant.warm(conversation_id.as_deref().unwrap_or(assistant::MAIN), session_id, &profile, agent.as_deref())).await
+    let codex = state.codex.clone();
+    blocking(move || match codex.choice() {
+        Some(codex::Choice::Claude) => assistant.warm(conversation_id.as_deref().unwrap_or(assistant::MAIN), session_id, &profile, agent.as_deref(), notes_mode.unwrap_or(false)),
+        Some(codex::Choice::Codex { .. }) => codex.warm(),
+        None => Ok(()),
+    }).await
+}
+
+#[tauri::command]
+async fn assistant_choose(state: State<'_, AppState>, choice: codex::Choice) -> Result<(), String> {
+    let (assistant, codex) = (state.assistant.clone(), state.codex.clone());
+    blocking(move || {
+        let using_codex = matches!(&choice, codex::Choice::Codex { .. });
+        codex.choose(choice)?;
+        if using_codex { assistant.close(); }
+        Ok(())
+    }).await
+}
+
+#[tauri::command]
+async fn codex_status(state: State<'_, AppState>) -> Result<codex::Status, String> {
+    let codex = state.codex.clone();
+    blocking(move || codex.status()).await
+}
+
+#[tauri::command]
+async fn codex_login(state: State<'_, AppState>) -> Result<(), String> {
+    let codex = state.codex.clone();
+    blocking(move || codex.login()).await
+}
+
+#[tauri::command]
+async fn codex_cancel_login(state: State<'_, AppState>) -> Result<(), String> {
+    let codex = state.codex.clone();
+    blocking(move || codex.cancel_login()).await
 }
 
 /// "anota que…": a line in today's notes, written right away (no Claude Code). Returns the file.
@@ -484,8 +583,13 @@ async fn weather_forecast(city: String) -> Result<feeds::Weather, String> {
 #[tauri::command]
 async fn assistant_cancel(state: State<'_, AppState>, conversation_id: Option<String>) -> Result<(), String> {
     let assistant = state.assistant.clone();
+    let codex = state.codex.clone();
     blocking(move || {
-        assistant.cancel(conversation_id.as_deref().unwrap_or(assistant::MAIN));
+        let conversation = conversation_id.as_deref().unwrap_or(assistant::MAIN);
+        if matches!(codex.choice(), Some(codex::Choice::Codex { .. })) {
+            return codex.cancel(conversation);
+        }
+        assistant.cancel(conversation);
         Ok(())
     })
     .await
@@ -495,8 +599,13 @@ async fn assistant_cancel(state: State<'_, AppState>, conversation_id: Option<St
 #[tauri::command]
 async fn assistant_reset(state: State<'_, AppState>, conversation_id: Option<String>) -> Result<(), String> {
     let assistant = state.assistant.clone();
+    let codex = state.codex.clone();
     blocking(move || {
-        assistant.reset(conversation_id.as_deref().unwrap_or(assistant::MAIN));
+        let conversation = conversation_id.as_deref().unwrap_or(assistant::MAIN);
+        if matches!(codex.choice(), Some(codex::Choice::Codex { .. })) {
+            return codex.cancel(conversation);
+        }
+        assistant.reset(conversation);
         Ok(())
     })
     .await
@@ -505,16 +614,24 @@ async fn assistant_reset(state: State<'_, AppState>, conversation_id: Option<Str
 /// A conversation deleted in the chat: Claude Code's transcript of its session goes to the
 /// Recycle Bin (feature chat-mode). True when there was one.
 #[tauri::command]
-async fn assistant_forget(state: State<'_, AppState>, session_id: String) -> Result<bool, String> {
+async fn assistant_forget(state: State<'_, AppState>, session_id: String, provider: Option<codex::Provider>) -> Result<bool, String> {
     let assistant = state.assistant.clone();
-    blocking(move || assistant.forget(&session_id)).await
+    let codex = state.codex.clone();
+    blocking(move || match provider {
+        Some(codex::Provider::Codex) => codex.forget(&session_id),
+        _ => assistant.forget(&session_id),
+    }).await
 }
 
 /// "Limpa a memória": Claude Code stops if idle and gives its RAM back (it comes back on the next question).
 #[tauri::command]
 async fn assistant_sleep(state: State<'_, AppState>) -> Result<assistant::Sleep, String> {
     let assistant = state.assistant.clone();
-    blocking(move || Ok(assistant.sleep())).await
+    let codex = state.codex.clone();
+    blocking(move || Ok(match codex.choice() {
+        Some(codex::Choice::Codex { .. }) => codex.sleep(),
+        _ => assistant.sleep(),
+    })).await
 }
 
 /// JARVIS's folder (notes, agent drafts), for the UI to tell which editor a file belongs to and
@@ -540,11 +657,115 @@ async fn agent_drafts(state: State<'_, AppState>) -> Result<Vec<String>, String>
     blocking(move || Ok(agents::drafts(assistant.folder()))).await
 }
 
-/// The agents the user can talk to in the chat: the ones JARVIS installed, with a valid draft.
+#[derive(Serialize)]
+struct ListedAgentContact {
+    #[serde(flatten)]
+    contact: agents::Contact,
+    inference: Option<AgentInference>,
+}
+
+#[derive(Serialize)]
+struct AgentInference {
+    model: String,
+    reasoning: Option<String>,
+}
+
+/// The agents the user can talk to in the chat and their effective model settings.
 #[tauri::command]
-async fn agent_contacts(state: State<'_, AppState>) -> Result<Vec<agents::Contact>, String> {
+async fn agent_contacts(state: State<'_, AppState>) -> Result<Vec<ListedAgentContact>, String> {
     let assistant = state.assistant.clone();
-    blocking(move || Ok(agents::contacts(assistant.folder()))).await
+    let codex = state.codex.clone();
+    let claude_model = state.assistant_profile().model;
+    blocking(move || {
+        let folder = assistant.folder();
+        let choice = codex.choice();
+        Ok(agents::contacts(folder).into_iter().map(|contact| {
+            let inference = agents::model_settings(folder, &contact.name).ok().map(|settings| {
+                if let Some(codex::Choice::Codex { model }) = &choice {
+                    let preference = settings.codex;
+                    let (model, default_reasoning) = codex.model_metadata(preference.model.as_deref().unwrap_or(model));
+                    AgentInference { model, reasoning: preference.reasoning.or(default_reasoning) }
+                } else {
+                    let preference = settings.claude;
+                    AgentInference {
+                        model: preference.model.unwrap_or_else(|| claude_model.clone()),
+                        reasoning: preference.reasoning.or_else(|| Some(assistant::DEFAULT_REASONING.into())),
+                    }
+                }
+            });
+            ListedAgentContact { contact, inference }
+        }).collect())
+    }).await
+}
+
+#[tauri::command]
+async fn agent_contact_create(state: State<'_, AppState>, input: agents::ContactInput) -> Result<agents::Contact, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::create_contact(assistant.folder(), input)).await
+}
+
+#[tauri::command]
+async fn agent_contact_edit(state: State<'_, AppState>, input: agents::ContactInput) -> Result<agents::Contact, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::edit_contact(assistant.folder(), input)).await
+}
+
+#[tauri::command]
+async fn agent_avatar_read(state: State<'_, AppState>, name: String, revision: String) -> Result<String, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::read_avatar(assistant.folder(), &name, &revision)).await
+}
+
+#[tauri::command]
+async fn agent_avatar_gif(url: String) -> Result<String, String> {
+    blocking(move || agent_avatar::gif(&url)).await
+}
+
+#[tauri::command]
+async fn agent_avatar_compact(data: String) -> Result<String, String> {
+    blocking(move || agent_avatar::compact_gif_data(&data)).await
+}
+
+#[tauri::command]
+async fn agent_contact_delete(state: State<'_, AppState>, name: String) -> Result<(), String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::archive_contact(assistant.folder(), &name)).await
+}
+
+#[tauri::command]
+async fn agent_profile(state: State<'_, AppState>, name: String) -> Result<agents::AgentProfile, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::profile(assistant.folder(), &name)).await
+}
+
+#[tauri::command]
+async fn agent_profile_save(state: State<'_, AppState>, name: String, field: agents::ProfileField, text: String) -> Result<String, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::save_profile(assistant.folder(), &name, field, &text)).await
+}
+
+#[tauri::command]
+async fn agent_tools(state: State<'_, AppState>, name: String) -> Result<agents::AgentTools, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::tools(assistant.folder(), &name)).await
+}
+
+#[tauri::command]
+async fn agent_tools_save(state: State<'_, AppState>, name: String, tools: agents::AgentTools) -> Result<agents::AgentTools, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::save_tools(assistant.folder(), &name, tools)).await
+}
+
+#[tauri::command]
+async fn agent_model_settings(state: State<'_, AppState>, name: String) -> Result<agents::AgentModelSettings, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::model_settings(assistant.folder(), &name)).await
+}
+
+#[tauri::command]
+async fn agent_model_settings_save(state: State<'_, AppState>, name: String, settings: agents::AgentModelSettings) -> Result<agents::AgentModelSettings, String> {
+    let assistant = state.assistant.clone();
+    blocking(move || agents::save_model_settings(assistant.folder(), &name, settings)).await
 }
 
 /// What keeps an agent draft from running (empty: ready), for jv_agent's review card.
@@ -569,6 +790,9 @@ async fn terminal_open_agent(app: AppHandle, state: State<'_, AppState>, name: S
     blocking(move || {
         if !agents::installed(&name) {
             return Err(format!("O agente \"{name}\" não está instalado"));
+        }
+        if !agents::terminal_allowed(assistant.folder(), &name)? {
+            return Err("Terminal desativado nas ferramentas do agente.".into());
         }
         let dir = PathBuf::from(cwd.trim());
         // Its own folder under Agentes is made on first run; any other has to exist.
@@ -608,14 +832,39 @@ fn assistant_action_result(state: State<AppState>, id: u64, ok: bool, text: Stri
 
 /// JARVIS's tools: opening a site happens here, everything else in the UI, which owns the desktop.
 fn run_tool(app: &AppHandle, actions: &mcp::Bridge, tool: &str, args: serde_json::Value) -> mcp::ToolResult {
+    if tool == "show_file" {
+        let path = args["path"].as_str().ok_or("Informe o caminho absoluto do arquivo.")?;
+        if !agents::local_path(path)?.is_file() { return Err("Arquivo não encontrado.".into()); }
+        return Ok("Arquivo apresentado no chat.".into());
+    }
     if tool == "open_url" {
-        let url = args["url"].as_str().unwrap_or_default().trim();
-        if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(char::is_whitespace) {
-            return Err("Só abro endereços http ou https".into());
-        }
-        return launcher::launch(url).map(|()| format!("Aberto {url}"));
+        let url = args["url"].as_str().and_then(agent_browser::http_url).ok_or("Só abro endereços http ou https")?;
+        return launcher::open_url(url).map(|()| format!("Aberto {url}"));
+    }
+    if tool == "browser_headless" {
+        return agent_browser::read_page(args["url"].as_str().unwrap_or_default());
     }
     actions.call(tool, args, |request| app.emit(EVENT_ASSISTANT_ACTION, request).is_ok())
+}
+
+#[tauri::command]
+async fn agent_artifact_preview(path: String) -> Result<Option<String>, String> {
+    blocking(move || agent_artifacts::preview(&path)).await
+}
+
+#[tauri::command]
+async fn agent_artifact_save(path: String, destination: String) -> Result<(), String> {
+    blocking(move || agent_artifacts::save(&path, &destination)).await
+}
+
+#[tauri::command]
+async fn agent_reveal_file(path: String) -> Result<(), String> {
+    blocking(move || {
+        let path = agents::local_path(&path)?;
+        let parent = path.parent().ok_or("Pasta do arquivo não encontrada.")?;
+        let name = path.file_name().and_then(|name| name.to_str()).ok_or("Nome do arquivo inválido.")?;
+        workspace::reveal(&Root::new(&parent.to_string_lossy())?, name)
+    }).await
 }
 
 /// Starts JARVIS's MCP server and writes the `--mcp-config` file Claude Code is given.
@@ -787,6 +1036,22 @@ fn webview_background(window: tauri::WebviewWindow, background: bool) -> Result<
 }
 
 #[tauri::command]
+async fn pet_resources(window: tauri::WebviewWindow, suspended: bool) -> Result<(), String> {
+    blocking(move || {
+        let state = window.state::<AppState>();
+        if suspended {
+            state.voice.set_talking(false, true);
+            state.voice.set_asking(false, true);
+            state.voice.stop();
+            state.speaker.unload();
+        } else if state.snapshot().voice_enabled {
+            state.start_voice(window.app_handle())?;
+        }
+        webview_background(window.clone(), suspended)
+    }).await
+}
+
+#[tauri::command]
 async fn music_status(state: State<'_, AppState>) -> Result<music::MusicStatus, String> {
     let music = state.music.clone();
     tauri::async_runtime::spawn_blocking(move || music.status()).await.map_err(|e| e.to_string())
@@ -903,6 +1168,8 @@ pub fn run() {
             _ => PermissionResponse::Default,
         })
         .invoke_handler(tauri::generate_handler![
+            pet::pet_window,
+            pet_resources,
             get_settings,
             save_settings,
             launch_app,
@@ -916,6 +1183,10 @@ pub fn run() {
             voice_status,
             assistant_ask,
             assistant_warm,
+            assistant_choose,
+            codex_status,
+            codex_login,
+            codex_cancel_login,
             assistant_note,
             stock_quotes,
             weather_forecast,
@@ -931,6 +1202,21 @@ pub fn run() {
             voice_deafen,
             agent_drafts,
             agent_contacts,
+            agent_contact_create,
+            agent_contact_edit,
+            agent_avatar_read,
+            agent_avatar_gif,
+            agent_avatar_compact,
+            agent_contact_delete,
+            agent_profile,
+            agent_profile_save,
+            agent_tools,
+            agent_tools_save,
+            agent_model_settings,
+            agent_model_settings_save,
+            agent_reveal_file,
+            agent_artifact_preview,
+            agent_artifact_save,
             agent_problems,
             agent_install,
             terminal_open_agent,
@@ -999,6 +1285,17 @@ pub fn run() {
             let mcp_config = start_mcp(app.handle(), actions.clone(), &app.path().app_local_data_dir()?.join("assistant").join("mcp.json"))
                 .inspect_err(|error| eprintln!("[jarvis] JARVIS's tools unavailable: {error}"))
                 .ok();
+            let folder = assistant::Folder::new(jarvis_folder);
+            let codex_handle = app.handle().clone();
+            let codex_actions = actions.clone();
+            let codex_folder = folder.clone();
+            let codex_mcp = mcp::start_with_files(move |tool, args| {
+                if codex_files::TOOLS.contains(&tool) {
+                    codex_files::call(&codex_folder, tool, args)
+                } else {
+                    run_tool(&codex_handle, &codex_actions, tool, args)
+                }
+            }).inspect_err(|error| eprintln!("[jarvis] Codex tools unavailable: {error}")).ok();
             let state = AppState {
                 settings: Arc::new(RwLock::new(settings::load(&settings_path))),
                 settings_path,
@@ -1009,7 +1306,8 @@ pub fn run() {
                 terminals: Arc::new(terminal::Terminals::new(tools)),
                 system: Arc::new(Mutex::new(system::Sampler::default())),
                 workspaces: Arc::new(workspace::Workspaces::default()),
-                assistant: Arc::new(assistant::Assistant::new(assistant::Folder::new(jarvis_folder), mcp_config)),
+                assistant: Arc::new(assistant::Assistant::new(folder.clone(), mcp_config).with_agent_tools_server(codex_mcp.clone())),
+                codex: Arc::new(codex::Codex::new(app.path().app_local_data_dir()?.join("assistant").join("codex"), folder, codex_mcp)),
                 actions,
                 speaker: Arc::new(speech::Speaker::default()),
                 speech_dir: app.path().app_local_data_dir()?.join("tts"),
@@ -1022,8 +1320,12 @@ pub fn run() {
                 }
             }
             app.manage(state);
+            app.manage(pet::PetWindow::default());
 
             if let Some(window) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    let _ = window.set_icon(icon.clone());
+                }
                 std::thread::spawn(move || {
                     std::thread::sleep(REVEAL_FALLBACK);
                     if !window.is_visible().unwrap_or(true) {
@@ -1044,6 +1346,7 @@ pub fn run() {
                 state.terminals.close_all();
                 state.workspaces.close_all();
                 state.assistant.close();
+                state.codex.close();
             }
         });
 }

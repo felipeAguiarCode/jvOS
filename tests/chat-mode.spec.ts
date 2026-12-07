@@ -65,6 +65,39 @@ async function send(page: Page, text: string) {
   await field(page).press("Enter");
 }
 
+test("the assistant picker keeps the visible history and resumes only the selected provider", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__JARVIS_ASSISTANT__ = { reply: "Entendido.", delayMs: 10 };
+    window.__JARVIS_CODEX__ = { status: { signedIn: true, models: [{ id: "test", label: "Codex Teste", recommended: true }] } };
+    localStorage.setItem("jarvis.core", '{"mode":"2d"}');
+    localStorage.setItem("jarvis.chatMode", '{"mode":"chat"}');
+    if (!localStorage.getItem("jarvis.conversations")) {
+      localStorage.setItem("jarvis.conversations", JSON.stringify({
+        activeId: "c1",
+        conversations: [{ id: "c1", title: "Conversa anterior", sessionId: "claude-original", createdAt: 1, updatedAt: 1,
+          items: [{ id: 1, at: 1, question: "Pergunta anterior", answer: "Resposta anterior" }] }],
+      }));
+    }
+  });
+  await page.goto("/");
+  const picker = page.getByRole("dialog", { name: /Gerenciador de inicialização/ });
+  await picker.getByText("Codex", { exact: true }).click();
+  await picker.getByRole("button", { name: "Continuar" }).click();
+  await expect(questions(page)).toContainText(["Pergunta anterior"]);
+  await send(page, "Pergunta ao Codex");
+  await expect(answers(page)).toContainText(["Resposta anterior", "Entendido."]);
+  expect((await log(page)).asks).toEqual([{ text: "Pergunta ao Codex", sessionId: null }]);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("jarvis.conversations") ?? "{}").conversations?.[0]?.codexThreadId)).toBe("fake-session-1");
+
+  await page.reload();
+  await picker.getByText("Claude Code", { exact: true }).click();
+  await picker.getByRole("button", { name: "Continuar" }).click();
+  await expect(questions(page)).toContainText(["Pergunta anterior", "Pergunta ao Codex"]);
+  await send(page, "Pergunta ao Claude");
+  await expect(answers(page)).toContainText(["Resposta anterior", "Entendido.", "Entendido."]);
+  expect((await log(page)).asks).toEqual([{ text: "Pergunta ao Claude", sessionId: "claude-original" }]);
+});
+
 test("chat-mode helpers", () => {
   expect(parseChatMode("x")).toBeNull();
   expect(parseChatMode({ mode: "tela", section: "x", speak: "sim" })).toEqual({ mode: "desktop", section: "conversations", speak: false, collapsed: false });
